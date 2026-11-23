@@ -77,9 +77,18 @@ CI：推送到 `main` 后，`.github/workflows/ios.yml` 会在 macOS runner 上�
 
 ## 安装
 
-- Android：直接安装 `artifacts/风信子-1.0.1-release.apk`。
-- iOS：未签名 IPA 需用 [Sideloadly](https://sideloadly.io/) / AltStore 配合免费 Apple ID 自签；
+最新构建见 [Releases](https://github.com/ZYTEric/hyacinthus/releases)：
+
+- Android：下载 `hyacinthus-1.0.1-release.apk` 直接安装（需允许安装未知来源），或使用仓库内 `artifacts/风信子-1.0.1-release.apk`。
+- iOS：下载 `Hyacinthus-1.0.1-unsigned.ipa`，用 [Sideloadly](https://sideloadly.io/) / AltStore 配合免费 Apple ID 自签；
   免费签名 7 天有效、最多 3 个 App，到期重新签名即可，本地数据不会丢失。
+
+当前版本校验值（SHA-256）：
+
+```
+APK  E6419E7932F86A73573A1C503E939FCA4EA2F962FA783FA957354C7A0F55D428
+IPA  31803268BB850F05FE004FFB8BB15329815EE474E8230C6458CFD58FC668C530
+```
 
 ## 协议与实现要点
 
