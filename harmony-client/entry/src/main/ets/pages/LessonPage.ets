@@ -1,5 +1,6 @@
 import { router, promptAction } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { YktApi } from '../common/Api';
 import { CacheStore } from '../common/FileCache';
 import { PdfExporter } from '../common/PdfExport';
@@ -22,6 +23,7 @@ interface WsEvent {
   slide: WsSlide;
   presentation: Object;
   problem: Object;
+  slideindex: number;
 }
 
 @Entry
@@ -38,6 +40,10 @@ struct LessonPage {
   @State submitting: string = '';
   @State exporting: boolean = false;
   @State exportStatus: string = '';
+  @State nowTs: number = Date.now();
+
+  private deadlines: Map<string, number> = new Map();
+  private ticker: number = -1;
 
   private lessonId: string = '';
   private offline: boolean = false;
@@ -45,6 +51,8 @@ struct LessonPage {
   private socket: LessonSocket | null = null;
   private presentationId: string = '';
   private context: common.UIAbilityContext | null = null;
+  private infoTried: boolean = false;
+  private pendingIndex: number = -1;
 
   aboutToAppear(): void {
     this.context = getContext(this) as common.UIAbilityContext;
@@ -71,12 +79,19 @@ struct LessonPage {
     if (!this.offline) {
       this.connect();
     }
+    this.ticker = setInterval(() => {
+      this.nowTs = Date.now();
+    }, 1000);
   }
 
   aboutToDisappear(): void {
     if (this.socket !== null) {
       this.socket.close();
       this.socket = null;
+    }
+    if (this.ticker !== -1) {
+      clearInterval(this.ticker);
+      this.ticker = -1;
     }
   }
 
@@ -96,6 +111,7 @@ struct LessonPage {
     socket.onOpen = () => {
       this.connected = true;
       this.status = this.presentation === null ? '已连接，等待课件…' : '';
+      this.tryLessonInfo();
     };
     socket.onClosed = (reason: string) => {
       this.connected = false;
@@ -112,14 +128,19 @@ struct LessonPage {
     if (event.op === undefined) {
       return;
     }
+    hilog.info(0x0000, 'Hyacinthus', 'ws event op=%{public}s', event.op);
     if (event.op === 'hello') {
-      const node = event.presentation;
-      if (node !== undefined && node !== null) {
-        const id = this.presentationIdOf(node);
-        if (id.length > 0 && id !== this.presentationId) {
-          this.presentationId = id;
-          this.load(id);
-        }
+      if (event.slideindex !== undefined && event.slideindex !== null) {
+        this.pendingIndex = Number(event.slideindex);
+      }
+      const id = this.presentationIdOf(event.presentation);
+      if (id.length === 0) {
+        this.tryLessonInfo();
+        return;
+      }
+      if (id !== this.presentationId) {
+        this.presentationId = id;
+        this.load(id);
       }
       return;
     }
@@ -141,12 +162,17 @@ struct LessonPage {
       return;
     }
     if (event.op === 'showpresentation' || event.op === 'presentation') {
-      const node = event.presentation;
-      if (node !== undefined && node !== null) {
-        const id = this.presentationIdOf(node);
-        if (id.length > 0) {
+      if (event.slideindex !== undefined && event.slideindex !== null) {
+        this.pendingIndex = Number(event.slideindex);
+      }
+      const id = this.presentationIdOf(event.presentation);
+      if (id.length > 0) {
+        if (id !== this.presentationId) {
           this.presentationId = id;
           this.load(id);
+        } else if (this.pendingIndex >= 0) {
+          this.page = this.pendingIndex;
+          this.pendingIndex = -1;
         }
       }
       return;
@@ -164,7 +190,37 @@ struct LessonPage {
     }
   }
 
+  private async tryLessonInfo(): Promise<void> {
+    if (this.infoTried || this.presentation !== null) {
+      return;
+    }
+    this.infoTried = true;
+    const account = this.account();
+    const entry = this.entry;
+    if (account === null || entry === null) {
+      return;
+    }
+    try {
+      const id = await YktApi.shared().lessonInfoId(this.lessonId, entry, account);
+      if (id.length > 0 && this.presentation === null) {
+        this.presentationId = id;
+        this.load(id);
+      }
+    } catch (error) {
+      hilog.info(0x0000, 'Hyacinthus', 'lesson_info failed %{public}s', (error as Error).message);
+    }
+  }
+
   private presentationIdOf(node: Object): string {
+    if (node === undefined || node === null) {
+      return '';
+    }
+    if (typeof node === 'string') {
+      return node as string;
+    }
+    if (typeof node === 'number') {
+      return (node as number).toString();
+    }
     const record = node as Record<string, Object>;
     const raw = record['id'] !== undefined ? record['id'] : record['presentation_id'];
     if (raw !== undefined && raw !== null) {
@@ -173,7 +229,35 @@ struct LessonPage {
     return '';
   }
 
+  private registerDeadline(problem: Problem): void {
+    if (problem.limit <= 0) {
+      return;
+    }
+    let base = problem.dt;
+    if (base <= 0) {
+      base = Date.now();
+    } else if (base < 1000000000000) {
+      base = base * 1000;
+    }
+    this.deadlines.set(problem.id, base + problem.limit * 1000);
+  }
+
+  private countdown(problem: Problem): string {
+    const deadline = this.deadlines.get(problem.id);
+    if (deadline === undefined) {
+      return '';
+    }
+    const left = deadline - this.nowTs;
+    if (left <= 0) {
+      return '已截止';
+    }
+    const seconds = Math.floor(left / 1000);
+    const text = Math.floor(seconds / 60) + ':' + (seconds % 60 < 10 ? '0' : '') + (seconds % 60);
+    return text;
+  }
+
   private mergeProblem(problem: Problem): void {
+    this.registerDeadline(problem);
     for (const existing of this.problems) {
       if (existing.id === problem.id) {
         return;
@@ -223,6 +307,9 @@ struct LessonPage {
     this.status = '';
     if (index >= 0 && index < presentation.slides.length) {
       this.page = index;
+    } else if (this.pendingIndex >= 0 && this.pendingIndex < presentation.slides.length) {
+      this.page = this.pendingIndex;
+      this.pendingIndex = -1;
     }
     const collected: Problem[] = [];
     for (const slide of presentation.slides) {
@@ -252,6 +339,9 @@ struct LessonPage {
       }
     }
     this.problems = collected;
+    for (const problem of collected) {
+      this.registerDeadline(problem);
+    }
     if (this.entry !== null) {
       this.entry.activePresentationId = presentation.id;
     }
@@ -378,7 +468,9 @@ struct LessonPage {
         Text(problem.type === 2 ? '多选题' : (problem.type >= 4 ? '填空题' : '单选题'))
           .fontSize(12).fontColor('#5B3FD9')
         Blank()
-        Text(problem.id).fontSize(10).fontColor('#AAAAAA')
+        if (this.countdown(problem).length > 0) {
+          Text(this.countdown(problem)).fontSize(12).fontColor('#C62828')
+        }
       }
       .width('100%')
       Text(problem.body.length > 0 ? problem.body : '（题干为图片，请参考课件）')
@@ -485,7 +577,7 @@ struct LessonPage {
               .onClick(() => {
                 this.showOverview = true;
               })
-            Button(this.exporting ? '导出中…' : '导出 PDF')
+            Button(this.exporting ? '导出中…' : '导出')
               .fontSize(12).height(38).layoutWeight(1)
               .enabled(!this.exporting)
               .onClick(() => {

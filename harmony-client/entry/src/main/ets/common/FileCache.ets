@@ -1,5 +1,6 @@
-import { fileIo } from '@kit.CoreFileKit';
+import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import { Presentation, Slide } from './Models';
 
@@ -174,6 +175,7 @@ export class CacheStore {
         fileIo.closeSync(file);
       } catch (error) {
         // 单张失败不影响其余页面
+        hilog.info(0x0000, 'Hyacinthus', 'prefetch failed %{public}s', (error as Error).message);
       }
     }
   }
@@ -183,10 +185,18 @@ export class CacheStore {
     try {
       const response = await client.request(url, {
         method: http.RequestMethod.GET,
+        header: {
+          'Referer': 'https://www.yuketang.cn/',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
+            '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        },
         expectDataType: http.HttpDataType.ARRAY_BUFFER,
         connectTimeout: 15000,
         readTimeout: 30000
       });
+      if (response.responseCode !== 200) {
+        throw new Error('图片下载失败 HTTP ' + response.responseCode);
+      }
       return response.result as ArrayBuffer;
     } finally {
       client.destroy();
@@ -196,7 +206,7 @@ export class CacheStore {
   static localSlide(context: common.Context, slide: Slide): string {
     const path = CacheStore.imagePath(context, slide.cover);
     if (fileIo.accessSync(path)) {
-      return 'file://' + path;
+      return fileUri.getUriFromPath(path);
     }
     return slide.cover;
   }

@@ -75,6 +75,30 @@ struct Index {
     this.activeName = account === null ? '' : (account.name.length > 0 ? account.name : account.uid);
   }
 
+  private switchAccount(uid: string): void {
+    this.store.activate(uid).then(() => {
+      this.syncAccounts();
+      this.lessons = [];
+      this.statusText = '';
+      this.refreshLessons();
+      promptAction.showToast({ message: '已切换账号' });
+    });
+  }
+
+  private deleteAccount(uid: string): void {
+    this.store.remove(uid).then(() => {
+      this.syncAccounts();
+      this.lessons = [];
+      this.statusText = '';
+      if (this.store.active() !== null) {
+        this.refreshLessons();
+      } else {
+        this.statusText = '请先在「设置」里扫码登录';
+      }
+      promptAction.showToast({ message: '已删除账号' });
+    });
+  }
+
   private async refreshLessons(): Promise<void> {
     const account = this.store.active();
     if (account === null) {
@@ -161,9 +185,15 @@ struct Index {
   }
 
   private pollLogin(token: string, generation: number): void {
-    this.stopLoginPolling();
+    this.clearLoginTimer();
+    let busy = false;
     this.loginTimer = setInterval(() => {
+      if (busy) {
+        return;
+      }
+      busy = true;
       YktApi.shared().pollLogin(token).then((result) => {
+        busy = false;
         if (generation !== this.loginGeneration) {
           return;
         }
@@ -184,13 +214,14 @@ struct Index {
           promptAction.showToast({ message: '登录成功' });
         });
       }).catch((error: Error) => {
+        busy = false;
         if (generation !== this.loginGeneration) {
           return;
         }
         this.loginStatus = error.message;
         this.stopLoginPolling();
       });
-    }, 1200);
+    }, 1500);
   }
 
   private clearLoginTimer(): void {
@@ -503,34 +534,51 @@ struct Index {
         .borderRadius(16)
         .alignItems(HorizontalAlign.Start)
 
-        if (this.accounts.length > 1) {
-          Column({ space: 8 }) {
-            Text('账号').fontSize(13).fontColor('#888888')
-            ForEach(this.accounts, (account: Account) => {
-              Row() {
-                Text(account.name.length > 0 ? account.name : account.uid).fontSize(15)
-                Blank()
-                if (account.uid === this.activeUid) {
-                  Text('使用中').fontSize(12).fontColor('#5B3FD9')
-                } else {
-                  Button('切换').fontSize(13).height(30).onClick(() => {
-                    this.store.activate(account.uid).then(() => {
-                      this.syncAccounts();
-                      this.refreshLessons();
-                    });
-                  })
-                }
-              }
-              .width('100%')
-              .padding({ top: 6, bottom: 6 })
-            }, (account: Account) => account.uid)
+        Column({ space: 6 }) {
+          Row() {
+            Text('账号列表').fontSize(13).fontColor('#888888')
+            Blank()
+            Button('扫码添加').fontSize(12).height(28).onClick(() => {
+              this.startLogin();
+            })
           }
-          .padding(16)
           .width('100%')
-          .backgroundColor(Color.White)
-          .borderRadius(16)
-          .alignItems(HorizontalAlign.Start)
+
+          ForEach(this.accounts, (account: Account) => {
+            Row({ space: 8 }) {
+              Column({ space: 2 }) {
+                Text(account.name.length > 0 ? account.name : account.uid).fontSize(15)
+                Text('UID ' + account.uid).fontSize(11).fontColor('#999999')
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+
+              if (account.uid === this.activeUid) {
+                Text('使用中').fontSize(12).fontColor('#5B3FD9')
+              } else {
+                Button('切换').fontSize(12).height(28).onClick(() => {
+                  this.switchAccount(account.uid);
+                })
+              }
+              Button('删除').fontSize(12).height(28)
+                .backgroundColor('#FFE9E9').fontColor('#C62828')
+                .onClick(() => {
+                  this.deleteAccount(account.uid);
+                })
+            }
+            .width('100%')
+            .padding({ top: 6, bottom: 6 })
+          }, (account: Account) => account.uid)
+
+          if (this.accounts.length === 0) {
+            Text('还没有账号，点右上角「扫码添加」').fontSize(13).fontColor('#888888')
+          }
         }
+        .padding(16)
+        .width('100%')
+        .backgroundColor(Color.White)
+        .borderRadius(16)
+        .alignItems(HorizontalAlign.Start)
 
         Column({ space: 6 }) {
           Text('风信子 鸿蒙版 1.0.1').fontSize(13).fontColor('#888888')

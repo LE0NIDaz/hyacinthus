@@ -18,6 +18,8 @@ class ApiError extends Error {
 
 export class YktApi {
   private static instance: YktApi | null = null;
+  /** 扫码登录时 pre-info 下发的 Cookie，登录成功后合并。 */
+  private pendingCookies: string = '';
 
   static shared(): YktApi {
     if (YktApi.instance === null) {
@@ -26,21 +28,64 @@ export class YktApi {
     return YktApi.instance;
   }
 
+  private cookieValue(cookie: string, name: string): string {
+    const prefix = name + '=';
+    for (const pair of cookie.split(';')) {
+      const field = pair.trim();
+      if (field.startsWith(prefix)) {
+        return field.substring(prefix.length);
+      }
+    }
+    return '';
+  }
+
+  private cookieKeys(cookie: string): string {
+    const names: string[] = [];
+    for (const pair of cookie.split(';')) {
+      const index = pair.indexOf('=');
+      if (index > 0) {
+        names.push(pair.substring(0, index).trim());
+      }
+    }
+    return names.join(',');
+  }
+
   private async send(path: string, method: http.RequestMethod, cookie: string, bearer: string,
-    body: string, referer: string): Promise<http.HttpResponse> {
+    body: string, referer: string, uid: string = '', app: boolean = false): Promise<http.HttpResponse> {
     const client = http.createHttp();
     const header: Record<string, string> = {
       'Accept': 'application/json',
-      'User-Agent': UA,
+      'User-Agent': app ? 'Android' : UA,
       'Referer': referer.length > 0 ? referer : SITE + '/',
       'xtbz': 'ykt',
-      'x-client': 'h5'
+      'x-client': app ? 'app' : 'h5'
     };
     if (cookie.length > 0) {
       header['Cookie'] = cookie;
     }
     if (bearer.length > 0) {
       header['Authorization'] = 'Bearer ' + bearer;
+    }
+    if (uid.length > 0) {
+      header['X-UID'] = uid;
+    }
+    if (app) {
+      // 与官方 App 一致的设备标识，网关会校验
+      header['brand'] = 'google Pixel 9 Pro';
+      header['uuid'] = '';
+      header['buildnumber'] = '1610';
+      header['systemversion'] = '16';
+      header['incremental'] = '14624737';
+      header['isphysicaldevice'] = 'true';
+      header['xtua'] = 'client=app&tag=1.3.3&platform=Android';
+      const sessionId = this.cookieValue(cookie, 'sessionid');
+      if (sessionId.length > 0) {
+        header['sessionid'] = sessionId;
+      }
+      const csrf = this.cookieValue(cookie, 'csrftoken');
+      if (csrf.length > 0) {
+        header['x-csrftoken'] = csrf;
+      }
     }
     if (method === http.RequestMethod.POST) {
       header['Content-Type'] = 'application/json';
@@ -126,7 +171,7 @@ export class YktApi {
   }
 
   async profile(cookie: string): Promise<ProfileInfo> {
-    const response = await this.send('/api/v3/user/basic-info', http.RequestMethod.GET, cookie, '', '', '');
+    const response = await this.send('/api/v3/user/basic-info', http.RequestMethod.GET, cookie, '', '', '', '', true);
     const env = JSON.parse(this.text(response)) as UserEnvelope;
     if (env.code !== 0 || env.data === undefined || env.data === null) {
       throw new ApiError('无法确认学生身份，请重新登录');
@@ -149,8 +194,11 @@ export class YktApi {
   }
 
   async activeLessons(cookie: string): Promise<Lesson[]> {
-    const response = await this.send('/api/v3/classroom/on-lesson', http.RequestMethod.GET, cookie, '', '', '');
-    const env = JSON.parse(this.text(response)) as LessonListEnvelope;
+    const response = await this.send('/api/v3/classroom/on-lesson', http.RequestMethod.GET, cookie, '', '', '', '', true);
+    const text = this.text(response);
+    hilog.info(0x0000, 'Hyacinthus', 'on-lesson http=%{public}d body=%{public}s',
+      response.responseCode, text.length > 200 ? text.substring(0, 200) : text);
+    const env = JSON.parse(text) as LessonListEnvelope;
     if (env.code !== 0) {
       throw new ApiError('无法加载课堂，请检查登录状态（' + env.code + '）');
     }
@@ -183,8 +231,13 @@ export class YktApi {
 
   async checkin(lessonId: string, account: Account): Promise<LessonEntry> {
     const body = JSON.stringify({ lessonId: lessonId, source: 21, joinIfNotIn: true });
-    const response = await this.send('/api/v3/lesson/checkin', http.RequestMethod.POST, account.cookie, '', body, '');
-    const env = JSON.parse(this.text(response)) as CheckinEnvelope;
+    const response = await this.send('/api/v3/lesson/checkin', http.RequestMethod.POST,
+      account.cookie, '', body, SITE + '/lesson/fullscreen/v3/', account.uid, true);
+    const text = this.text(response);
+    hilog.info(0x0000, 'Hyacinthus', 'checkin http=%{public}d cookieKeys=%{public}s body=%{public}s',
+      response.responseCode, this.cookieKeys(account.cookie),
+      text.length > 300 ? text.substring(0, 300) : text);
+    const env = JSON.parse(text) as CheckinEnvelope;
     if (env.code !== 0) {
       throw new ApiError(this.checkinMessage(env.code));
     }
@@ -193,6 +246,8 @@ export class YktApi {
       token = env.data.lessonToken !== undefined ? env.data.lessonToken : env.data.lesson_token;
     }
     const bearer = this.headerValue(response, 'set-auth');
+    hilog.info(0x0000, 'Hyacinthus', 'checkin token=%{public}d bearer=%{public}d',
+      token === undefined ? -1 : token.length, bearer.length);
     if (token === undefined || token.length === 0) {
       throw new ApiError('签到成功但未获得课堂令牌，请重试');
     }
@@ -205,7 +260,8 @@ export class YktApi {
 
   async refreshTokens(entry: LessonEntry, account: Account): Promise<void> {
     const body = JSON.stringify({ lessonId: entry.lessonId, source: 21, joinIfNotIn: true });
-    const response = await this.send('/api/v3/lesson/checkin', http.RequestMethod.POST, account.cookie, '', body, '');
+    const response = await this.send('/api/v3/lesson/checkin', http.RequestMethod.POST,
+      account.cookie, '', body, SITE + '/lesson/fullscreen/v3/', account.uid, true);
     const env = JSON.parse(this.text(response)) as CheckinEnvelope;
     if (env.code !== 0) {
       throw new ApiError('课堂令牌刷新失败');
@@ -227,8 +283,12 @@ export class YktApi {
       throw new ApiError('课件编号无效');
     }
     const response = await this.send('/api/v3/lesson/presentation/fetch?presentation_id=' + presentationId,
-      http.RequestMethod.GET, account.cookie, entry.bearer, '', SITE + '/lesson/fullscreen/v3/' + entry.lessonId);
-    const env = JSON.parse(this.text(response)) as PresentationEnvelope;
+      http.RequestMethod.GET, account.cookie, entry.bearer, '',
+      SITE + '/lesson/fullscreen/v3/' + entry.lessonId, account.uid, true);
+    const text = this.text(response);
+    hilog.info(0x0000, 'Hyacinthus', 'presentation id=%{public}s http=%{public}d body=%{public}s',
+      presentationId, response.responseCode, text.length > 300 ? text.substring(0, 300) : text);
+    const env = JSON.parse(text) as PresentationEnvelope;
     if (env.code === 50000 || response.responseCode === 401) {
       throw new ApiError('课堂令牌已失效');
     }
@@ -281,6 +341,44 @@ export class YktApi {
       slides.push(slide);
     }
     return slides;
+  }
+
+  /** 兜底：网页版接口返回当前放映的课件 id。 */
+  async lessonInfoId(lessonId: string, entry: LessonEntry, account: Account): Promise<string> {
+    const response = await this.send('/v/lesson/lesson_info_v2?lesson_id=' + lessonId,
+      http.RequestMethod.GET, account.cookie, entry.bearer, '',
+      SITE + '/lesson/fullscreen/v3/' + lessonId, account.uid, false);
+    const text = this.text(response);
+    hilog.info(0x0000, 'Hyacinthus', 'lesson_info http=%{public}d body=%{public}s',
+      response.responseCode, text.length > 300 ? text.substring(0, 300) : text);
+    try {
+      const root = JSON.parse(text) as Record<string, Object>;
+      const data = root['data'];
+      if (data === undefined || data === null) {
+        return '';
+      }
+      const payload = data as Record<string, Object>;
+      const active = payload['activePresentationID'] !== undefined
+        ? payload['activePresentationID'] : payload['active_presentation_id'];
+      if (active !== undefined && active !== null) {
+        return active.toString();
+      }
+      const rows = payload['presentationList'] !== undefined
+        ? payload['presentationList'] : payload['presentation_list'];
+      if (rows !== undefined && rows !== null && Array.isArray(rows)) {
+        const list = rows as Record<string, Object>[];
+        if (list.length > 0) {
+          const first = list[0];
+          const id = first['id'] !== undefined ? first['id'] : first['presentation_id'];
+          if (id !== undefined && id !== null) {
+            return id.toString();
+          }
+        }
+      }
+    } catch (error) {
+      return '';
+    }
+    return '';
   }
 
   parseProblem(node: Object, cover: string): Problem | null {
@@ -337,7 +435,8 @@ export class YktApi {
       body: body === undefined ? '' : body,
       options: options,
       dt: dt === undefined ? 0 : dt as number,
-      cover: cover
+      cover: cover,
+      limit: raw.Limit !== undefined ? raw.Limit : (raw.limit !== undefined ? raw.limit : 0)
     };
     return problem;
   }
@@ -379,7 +478,7 @@ export class YktApi {
     const result: Object = problem.type >= 4 ? text : labels;
     const body = JSON.stringify({ problemId: problem.id, dt: dt, problemType: problem.type, result: result });
     const response = await this.send('/api/v3/lesson/problem/answer', http.RequestMethod.POST,
-      account.cookie, entry.bearer, body, SITE + '/lesson/fullscreen/v3/' + entry.lessonId);
+      account.cookie, entry.bearer, body, SITE + '/lesson/fullscreen/v3/' + entry.lessonId, account.uid, true);
     const env = JSON.parse(this.text(response)) as CheckinEnvelope;
     if (env.code === 50026) {
       return await this.retry(entry, account, problem, result, dt);
@@ -407,7 +506,7 @@ export class YktApi {
     };
     const body = JSON.stringify({ problems: [item] });
     const response = await this.send('/api/v3/lesson/problem/retry', http.RequestMethod.POST,
-      account.cookie, entry.bearer, body, SITE + '/lesson/fullscreen/v3/' + entry.lessonId);
+      account.cookie, entry.bearer, body, SITE + '/lesson/fullscreen/v3/' + entry.lessonId, account.uid, true);
     const env = JSON.parse(this.text(response)) as CheckinEnvelope;
     if (env.code === 0) {
       return { code: 0, message: '作答补交成功' };
@@ -437,6 +536,8 @@ export class YktApi {
 
   async qrPreInfo(): Promise<QrInfo> {
     const response = await this.send('/api/v3/user/login/pre-info', http.RequestMethod.GET, '', '', '', '');
+    this.pendingCookies = this.mergeCookies('', response);
+    hilog.info(0x0000, 'Hyacinthus', 'pre-info cookieKeys=%{public}s', this.cookieKeys(this.pendingCookies));
     const env = JSON.parse(this.text(response)) as QrEnvelope;
     if (env.code !== 0 || env.data === undefined || env.data === null) {
       throw new ApiError('无法生成登录二维码（' + env.code + '）');
@@ -455,8 +556,9 @@ export class YktApi {
     const env = JSON.parse(this.text(response)) as QrEnvelope;
     hilog.info(0x0000, 'Hyacinthus', 'poll login code=%{public}d http=%{public}d', env.code, response.responseCode);
     if (env.code === 0) {
-      const cookie = this.mergeCookies('', response);
-      hilog.info(0x0000, 'Hyacinthus', 'login cookie length=%{public}d', cookie.length);
+      const cookie = this.mergeCookies(this.pendingCookies, response);
+      hilog.info(0x0000, 'Hyacinthus', 'login cookie length=%{public}d keys=%{public}s',
+        cookie.length, this.cookieKeys(cookie));
       if (cookie.length === 0) {
         throw new ApiError('登录未返回会话 Cookie，请重新扫码');
       }

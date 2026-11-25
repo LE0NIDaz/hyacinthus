@@ -1,6 +1,7 @@
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Presentation } from './Models';
 import { CacheStore } from './FileCache';
 
@@ -33,17 +34,33 @@ export class PdfExporter {
     if (images.length === 0) {
       throw new Error('没有可导出的课件图片');
     }
+    hilog.info(0x0000, 'Hyacinthus', 'pdf build pages=%{public}d', images.length);
     const pdf = PdfExporter.build(images);
     const options = new picker.DocumentSaveOptions();
     options.newFileNames = [PdfExporter.safeName(presentation.title) + '.pdf'];
     const view = new picker.DocumentViewPicker(context);
-    const uris = await view.save(options);
+    let uris: string[] = [];
+    try {
+      uris = await view.save(options);
+    } catch (error) {
+      hilog.info(0x0000, 'Hyacinthus', 'pdf picker failed %{public}s', (error as Error).message);
+      throw new Error('无法打开保存窗口：' + (error as Error).message);
+    }
+    hilog.info(0x0000, 'Hyacinthus', 'pdf picker uris=%{public}d', uris.length);
     if (uris.length === 0) {
       throw new Error('已取消保存');
     }
-    const file = fileIo.openSync(uris[0], fileIo.OpenMode.READ_WRITE);
-    fileIo.writeSync(file.fd, pdf);
-    fileIo.closeSync(file);
+    try {
+      const file = fileIo.openSync(uris[0],
+        fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      fileIo.writeSync(file.fd, pdf.buffer);
+      fileIo.fsyncSync(file.fd);
+      fileIo.closeSync(file);
+    } catch (error) {
+      hilog.info(0x0000, 'Hyacinthus', 'pdf write failed %{public}s', (error as Error).message);
+      throw new Error('写入 PDF 失败：' + (error as Error).message);
+    }
+    hilog.info(0x0000, 'Hyacinthus', 'pdf saved size=%{public}d', pdf.length);
     return uris[0];
   }
 

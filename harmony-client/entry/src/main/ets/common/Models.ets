@@ -26,6 +26,7 @@ export interface Problem {
   options: ProblemOption[];
   dt: number;
   cover: string;
+  limit: number;
 }
 
 export interface Slide {
@@ -170,6 +171,8 @@ export interface ProblemNode {
   problemid: string;
   prob: string;
   id: string;
+  Limit: number;
+  limit: number;
   Type: string;
   type: string;
   problemType: string;

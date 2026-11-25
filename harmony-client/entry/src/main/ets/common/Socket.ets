@@ -1,5 +1,6 @@
 import { webSocket } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 
 /**
  * 雨课堂课堂 WebSocket：hello / 30 秒心跳 / 断线重连。
@@ -30,6 +31,7 @@ export class LessonSocket {
     const ws = webSocket.createWebSocket();
     this.ws = ws;
     ws.on('open', () => {
+      hilog.info(0x0000, 'Hyacinthus', 'ws open lesson=%{public}s', this.lessonId);
       this.sendHello();
       this.startHeartbeat();
       this.onOpen();
@@ -38,6 +40,8 @@ export class LessonSocket {
       if (typeof data !== 'string') {
         return;
       }
+      hilog.info(0x0000, 'Hyacinthus', 'ws message %{public}s',
+        data.length > 1200 ? data.substring(0, 1200) : data);
       try {
         this.onEvent(JSON.parse(data) as Object);
       } catch (error) {
@@ -45,11 +49,13 @@ export class LessonSocket {
       }
     });
     ws.on('close', () => {
+      hilog.info(0x0000, 'Hyacinthus', 'ws close');
       this.stopHeartbeat();
       this.onClosed('连接已关闭');
       this.scheduleReconnect();
     });
     ws.on('error', () => {
+      hilog.info(0x0000, 'Hyacinthus', 'ws error');
       this.stopHeartbeat();
       this.onClosed('连接异常');
       this.scheduleReconnect();
@@ -86,7 +92,7 @@ export class LessonSocket {
   private startHeartbeat(): void {
     this.stopHeartbeat();
     this.heartbeat = setInterval(() => {
-      this.send(JSON.stringify({ op: 'xintiao' }));
+      this.send(JSON.stringify({ op: 'xintiao', lessonid: this.lessonId }));
     }, 30000);
   }
 
