@@ -59,22 +59,5 @@ $hdc = 'D:\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe'
 
 ## 签名说明
 
-- 调试签名：DevEco 自动签名，Profile 设备列表为 Mate 80 Pro 与 MatePad 11.5 S 两台；换机需重新生成
-- 发布签名：AGC 已创建发布证书 `HyacinthusRelease` 与发布 Profile（包名 `com.hyacinthus.hmos`），
-  私钥与材料在 `风信子应用签名/harmony-release.{p12,cer,p7b}`（不随仓库分发）。
-  构建发布包：
-
-```powershell
-$java = 'D:\DevEco Studio\jbr\bin\java.exe'
-$jar  = 'D:\DevEco Studio\sdk\default\openharmony\toolchains\lib\hap-sign-tool.jar'
-$dir  = 'd:\Yuketang-Tools\风信子应用签名'
-$pw   = '<harmony-release.properties 中的密码>'
-& $java -jar $jar sign-app -mode localSign -keyAlias releaseKey -keyPwd $pw `
-  -appCertFile "$dir\harmony-release.cer" -profileFile "$dir\harmony-release.p7b" `
-  -inFile entry\build\default\outputs\default\entry-default-unsigned.hap `
-  -signAlg SHA256withECDSA -keystoreFile "$dir\harmony-release.p12" -keystorePwd $pw `
-  -outFile entry\build\default\outputs\default\entry-default-release.hap `
-  -compatibleVersion 12 -signCode 1
-```
-
-发布签名包仅供 AGC/AppGallery 上架使用，无法用 `hdc install` 直接侧载（会报 not trusted app source）。
+- 分发方式：DevEco 自动签名（调试证书 + Debug Profile），Profile 设备列表为 Mate 80 Pro 与 MatePad 11.5 S 两台；换机需在 DevEco 中连接设备后重新生成
+- 本应用不上架应用商店。AGC 中虽已创建发布证书与发布 Profile（`HyacinthusRelease`），但发布签名包无法用 `hdc install` 侧载（报 not trusted app source），因此不用于分发；相关材料存放在 `风信子应用签名/`（不随仓库分发），仅作留存
