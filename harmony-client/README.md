@@ -59,5 +59,6 @@ $hdc = 'D:\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe'
 
 ## 签名说明
 
-- 分发方式：DevEco 自动签名（调试证书 + Debug Profile），Profile 设备列表为 Mate 80 Pro 与 MatePad 11.5 S 两台；换机需在 DevEco 中连接设备后重新生成
-- 本应用不上架应用商店。AGC 中虽已创建发布证书与发布 Profile（`HyacinthusRelease`），但发布签名包无法用 `hdc install` 侧载（报 not trusted app source），因此不用于分发；相关材料存放在 `风信子应用签名/`（不随仓库分发），仅作留存
+- 正式签名：AGC 发布证书 + 发布 Profile（`HyacinthusRelease`，包名 `com.hyacinthus.hmos`）。Release 中的 HAP 即用该材料签名，材料在 `风信子应用签名/harmony-release.{p12,cer,p7b}`（不随仓库分发）
+- 日常测试：DevEco 自动签名（调试证书 + Debug Profile），Profile 设备列表为 Mate 80 Pro 与 MatePad 11.5 S；换机需连接设备后重新生成
+- 正式签名包无法用 `hdc install` 侧载（not trusted app source），调试包仅用于已登记设备
