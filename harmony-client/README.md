@@ -1,0 +1,57 @@
+# 风信子（雨课堂学生端 · HarmonyOS）
+
+ArkTS + ArkUI 的 HarmonyOS 客户端，功能与 Android 1.0.1 / iOS 版对齐（PDF 导出与磁盘缓存暂未实现）。
+
+## 环境
+
+- DevEco Studio 26.0（内置 HarmonyOS SDK API 26、hvigor 6.26.20、hdc）
+- 目标设备：HarmonyOS 5.0 及以上（工程 `compatibleSdkVersion` 为 `5.0.0(12)`）
+- 已在 Mate 80 Pro（HarmonyOS 7.0.0.111）上验证编译与安装
+
+## 目录
+
+```
+AppScope/                 应用级配置与图标
+entry/src/main/ets/
+  entryability/           UIAbility 入口
+  common/Api.ets          接口层（签到/课件/答题/位置签到/扫码登录）
+  common/Models.ets       数据模型
+  common/Store.ets        多账号与内存缓存
+  common/Socket.ets       课堂 WebSocket（hello / 心跳 / 重连）
+  pages/Index.ets         上课 / 课件 / 设置
+  pages/LessonPage.ets    放映页、全览、答题面板
+```
+
+## 构建
+
+```powershell
+$env:DEVECO_SDK_HOME = 'D:\DevEco Studio\sdk'
+cd harmony-client
+& 'D:\DevEco Studio\tools\hvigor\bin\hvigorw.bat' assembleHap --no-daemon
+```
+
+产物：`entry/build/default/outputs/default/entry-default-unsigned.hap`
+
+安装到真机需要签名：在 DevEco Studio 中登录华为账号 →
+File → Project Structure → Signing Configs → 勾选 **Automatically generate signature**，
+之后运行：
+
+```powershell
+$hdc = 'D:\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe'
+& $hdc install entry\build\default\outputs\default\entry-default-signed.hap
+```
+
+## 已实现
+
+- 扫码登录、多账号保存与切换（preferences 持久化）
+- 课堂列表、签到（`source:21`）、进入课堂
+- 课件加载、WebSocket `slidenav` 跟随翻页、全览缩略图
+- 随堂答题：单选 / 多选 / 填空，提交失败自动走 `/problem/retry` 补交
+- 位置签到：teacher-state → eligibility → 定位 → preview → 范围校验 → submit
+
+## 未实现 / 待验证
+
+- 课件导出 PDF
+- 课件磁盘缓存与离线查看
+- 真实课堂下的 WebSocket 跟随与答题联调
+- 手机号验证码 / 手机号密码登录（与 Android、iOS 一致暂不提供）

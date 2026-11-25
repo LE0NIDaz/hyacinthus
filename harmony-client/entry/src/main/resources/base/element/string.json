@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "风信子：雨课堂学生客户端"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "风信子主界面"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "风信子"
+    },
+    {
+      "name": "location_reason",
+      "value": "用于位置签到"
+    }
+  ]
+}

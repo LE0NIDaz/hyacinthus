@@ -1,0 +1,510 @@
+import { router, promptAction } from '@kit.ArkUI';
+import { YktApi } from '../common/Api';
+import { LessonSocket } from '../common/Socket';
+import { Store } from '../common/Store';
+import { Account, AnswerResult, LessonEntry, Presentation, Problem, ProblemOption, Slide } from '../common/Models';
+
+interface LessonParams {
+  lessonId: string;
+}
+
+interface WsSlide {
+  pres: number;
+  si: number;
+}
+
+interface WsEvent {
+  op: string;
+  slide: WsSlide;
+  presentation: Object;
+  problem: Object;
+}
+
+@Entry
+@Component
+struct LessonPage {
+  @State presentation: Presentation | null = null;
+  @State page: number = 0;
+  @State status: string = '';
+  @State connected: boolean = false;
+  @State showOverview: boolean = false;
+  @State showProblems: boolean = false;
+  @State problems: Problem[] = [];
+  @State answers: Map<string, string> = new Map();
+  @State submitting: string = '';
+
+  private lessonId: string = '';
+  private entry: LessonEntry | null = null;
+  private socket: LessonSocket | null = null;
+  private presentationId: string = '';
+
+  aboutToAppear(): void {
+    const params = router.getParams() as LessonParams;
+    this.lessonId = params !== undefined && params !== null ? params.lessonId : '';
+    this.entry = Store.shared().entries.get(this.lessonId) ?? null;
+    if (this.entry === null) {
+      this.status = '课堂会话已失效，请重新签到';
+      return;
+    }
+    const cached = Store.shared().presentations.get(this.lessonId);
+    if (cached !== undefined) {
+      this.applyPresentation(cached, -1);
+    } else {
+      this.status = '正在等待老师放映课件…';
+    }
+    this.connect();
+  }
+
+  aboutToDisappear(): void {
+    if (this.socket !== null) {
+      this.socket.close();
+      this.socket = null;
+    }
+  }
+
+  private account(): Account | null {
+    return Store.shared().active();
+  }
+
+  private connect(): void {
+    const account = this.account();
+    if (account === null || this.entry === null) {
+      return;
+    }
+    if (this.socket !== null) {
+      this.socket.close();
+    }
+    const socket = new LessonSocket(this.lessonId, this.entry.lessonToken, account.uid, account.cookie);
+    socket.onOpen = () => {
+      this.connected = true;
+      this.status = this.presentation === null ? '已连接，等待课件…' : '';
+    };
+    socket.onClosed = (reason: string) => {
+      this.connected = false;
+      this.status = reason;
+    };
+    socket.onEvent = (event: Object) => {
+      this.handle(event as WsEvent);
+    };
+    this.socket = socket;
+    socket.connect();
+  }
+
+  private handle(event: WsEvent): void {
+    if (event.op === undefined) {
+      return;
+    }
+    if (event.op === 'hello') {
+      const node = event.presentation;
+      if (node !== undefined && node !== null) {
+        const id = this.presentationIdOf(node);
+        if (id.length > 0 && id !== this.presentationId) {
+          this.presentationId = id;
+          this.load(id);
+        }
+      }
+      return;
+    }
+    if (event.op === 'slidenav' || event.op === 'presentationupdated') {
+      if (event.slide !== undefined && event.slide !== null) {
+        const pres = event.slide.pres;
+        const si = event.slide.si;
+        if (pres !== undefined && pres !== null) {
+          const id = pres.toString();
+          if (id.length > 0 && id !== this.presentationId) {
+            this.presentationId = id;
+            this.load(id);
+          }
+        }
+        if (si !== undefined && si !== null) {
+          this.page = Number(si);
+        }
+      }
+      return;
+    }
+    if (event.op === 'showpresentation' || event.op === 'presentation') {
+      const node = event.presentation;
+      if (node !== undefined && node !== null) {
+        const id = this.presentationIdOf(node);
+        if (id.length > 0) {
+          this.presentationId = id;
+          this.load(id);
+        }
+      }
+      return;
+    }
+    if (event.op === 'unlockproblem' || event.op === 'problem' || event.op === 'probleminfo') {
+      const problem = YktApi.shared().parseProblem(event.problem, '');
+      if (problem !== null) {
+        this.mergeProblem(problem);
+        promptAction.showToast({ message: '收到新题目' });
+      }
+      return;
+    }
+    if (event.op === 'lessonfinished' || event.op === 'showfinished') {
+      this.status = '老师已结束授课';
+    }
+  }
+
+  private presentationIdOf(node: Object): string {
+    const record = node as Record<string, Object>;
+    const raw = record['id'] !== undefined ? record['id'] : record['presentation_id'];
+    if (raw !== undefined && raw !== null) {
+      return raw.toString();
+    }
+    return '';
+  }
+
+  private mergeProblem(problem: Problem): void {
+    for (const existing of this.problems) {
+      if (existing.id === problem.id) {
+        return;
+      }
+    }
+    const next: Problem[] = this.problems.slice();
+    next.push(problem);
+    this.problems = next;
+  }
+
+  private async load(id: string): Promise<void> {
+    const account = this.account();
+    if (account === null || this.entry === null) {
+      return;
+    }
+    try {
+      const result = await YktApi.shared().presentation(id, this.entry, account);
+      this.applyPresentation(result, -1);
+      Store.shared().cachePresentation(this.entry);
+    } catch (error) {
+      try {
+        await YktApi.shared().refreshTokens(this.entry, account);
+        const retry = await YktApi.shared().presentation(id, this.entry, account);
+        this.applyPresentation(retry, -1);
+        Store.shared().cachePresentation(this.entry);
+      } catch (retryError) {
+        this.status = (retryError as Error).message;
+      }
+    }
+  }
+
+  private applyPresentation(presentation: Presentation, index: number): void {
+    this.presentation = presentation;
+    this.status = '';
+    if (index >= 0 && index < presentation.slides.length) {
+      this.page = index;
+    }
+    const collected: Problem[] = [];
+    for (const slide of presentation.slides) {
+      if (slide.problem !== null) {
+        let exists = false;
+        for (const problem of collected) {
+          if (problem.id === slide.problem.id) {
+            exists = true;
+            break;
+          }
+        }
+        if (!exists) {
+          collected.push(slide.problem);
+        }
+      }
+    }
+    for (const problem of this.problems) {
+      let exists = false;
+      for (const item of collected) {
+        if (item.id === problem.id) {
+          exists = true;
+          break;
+        }
+      }
+      if (!exists) {
+        collected.push(problem);
+      }
+    }
+    this.problems = collected;
+    if (this.entry !== null) {
+      this.entry.activePresentationId = presentation.id;
+    }
+  }
+
+  private currentSlide(): Slide | null {
+    if (this.presentation === null || this.presentation.slides.length === 0) {
+      return null;
+    }
+    const index = Math.max(0, Math.min(this.page, this.presentation.slides.length - 1));
+    return this.presentation.slides[index];
+  }
+
+  private coverUrl(): string {
+    const slide = this.currentSlide();
+    return slide === null ? '' : slide.cover;
+  }
+
+  private slides(): Slide[] {
+    return this.presentation === null ? [] : this.presentation.slides;
+  }
+
+  private pageLabel(): string {
+    if (this.presentation === null) {
+      return '--';
+    }
+    return (this.page + 1) + ' / ' + this.presentation.slides.length;
+  }
+
+  private async submit(problem: Problem): Promise<void> {
+    const account = this.account();
+    if (account === null || this.entry === null) {
+      return;
+    }
+    const value = this.answers.get(problem.id) ?? '';
+    if (value.length === 0) {
+      promptAction.showToast({ message: '请先作答' });
+      return;
+    }
+    this.submitting = problem.id;
+    try {
+      let result: AnswerResult;
+      if (problem.type >= 4) {
+        result = await YktApi.shared().answer(this.entry, account, problem, [], value);
+      } else {
+        const labels: string[] = value.split(',');
+        result = await YktApi.shared().answer(this.entry, account, problem, labels, '');
+      }
+      promptAction.showToast({ message: result.message });
+    } catch (error) {
+      promptAction.showToast({ message: (error as Error).message });
+    } finally {
+      this.submitting = '';
+    }
+  }
+
+  private toggle(problem: Problem, label: string): void {
+    const current = this.answers.get(problem.id) ?? '';
+    let labels: string[] = current.length === 0 ? [] : current.split(',');
+    if (problem.type === 2) {
+      const index = labels.indexOf(label);
+      if (index >= 0) {
+        labels.splice(index, 1);
+      } else {
+        labels.push(label);
+      }
+    } else {
+      labels = [label];
+    }
+    const next: Map<string, string> = new Map();
+    this.answers.forEach((value: string, key: string) => {
+      next.set(key, value);
+    });
+    next.set(problem.id, labels.join(','));
+    this.answers = next;
+  }
+
+  private setText(problem: Problem, text: string): void {
+    const next: Map<string, string> = new Map();
+    this.answers.forEach((value: string, key: string) => {
+      next.set(key, value);
+    });
+    next.set(problem.id, text);
+    this.answers = next;
+  }
+
+  @Builder
+  ProblemCard(problem: Problem) {
+    Column({ space: 8 }) {
+      Row() {
+        Text(problem.type === 2 ? '多选题' : (problem.type >= 4 ? '填空题' : '单选题'))
+          .fontSize(12).fontColor('#5B3FD9')
+        Blank()
+        Text(problem.id).fontSize(10).fontColor('#AAAAAA')
+      }
+      .width('100%')
+      Text(problem.body.length > 0 ? problem.body : '（题干为图片，请参考课件）')
+        .fontSize(15)
+        .width('100%')
+      if (problem.cover.length > 0 && problem.body.length === 0) {
+        Image(problem.cover).width('100%').height(140).objectFit(ImageFit.Contain)
+      }
+      if (problem.type >= 4) {
+        TextInput({ placeholder: '请输入答案' })
+          .height(40)
+          .onChange((value: string) => {
+            this.setText(problem, value);
+          })
+      } else {
+        ForEach(problem.options, (option: ProblemOption) => {
+          Row({ space: 8 }) {
+            Text(option.label)
+              .fontSize(13)
+              .fontColor('#5B3FD9')
+              .width(22)
+            Text(option.text).fontSize(14).layoutWeight(1)
+            if ((this.answers.get(problem.id) ?? '').split(',').indexOf(option.label) >= 0) {
+              Text('✓').fontSize(16).fontColor('#5B3FD9')
+            }
+          }
+          .padding(10)
+          .width('100%')
+          .backgroundColor('#F5F5F7')
+          .borderRadius(10)
+          .onClick(() => {
+            this.toggle(problem, option.label);
+          })
+        }, (option: ProblemOption) => option.label)
+      }
+      Button(this.submitting === problem.id ? '提交中…' : '提交')
+        .height(36)
+        .fontSize(14)
+        .width('100%')
+        .enabled(this.submitting !== problem.id)
+        .onClick(() => {
+          this.submit(problem);
+        })
+    }
+    .padding(14)
+    .width('100%')
+    .backgroundColor(Color.White)
+    .borderRadius(14)
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+      Column() {
+        Text(this.status)
+          .fontSize(13)
+          .fontColor(Color.White)
+          .width('100%')
+          .padding(10)
+          .backgroundColor('#66000000')
+          .visibility(this.status.length > 0 ? Visibility.Visible : Visibility.None)
+
+        Stack({ alignContent: Alignment.Center }) {
+          if (this.currentSlide() !== null) {
+            Image(this.coverUrl())
+              .width('100%')
+              .height('100%')
+              .objectFit(ImageFit.Contain)
+          } else {
+            Column({ space: 8 }) {
+              LoadingProgress().width(40).height(40).color(Color.White)
+              Text('等待课件…').fontSize(14).fontColor(Color.White)
+            }
+          }
+        }
+        .layoutWeight(1)
+        .width('100%')
+
+        Row({ space: 6 }) {
+          Button('上一页').fontSize(12).height(40).layoutWeight(1)
+            .onClick(() => {
+              if (this.page > 0) {
+                this.page = this.page - 1;
+              }
+            })
+          Text(this.pageLabel())
+            .fontSize(12).fontColor(Color.White).width(70).textAlign(TextAlign.Center)
+          Button('下一页').fontSize(12).height(40).layoutWeight(1)
+            .onClick(() => {
+              if (this.presentation !== null && this.page < this.presentation.slides.length - 1) {
+                this.page = this.page + 1;
+              }
+            })
+          Button('答题').fontSize(12).height(40).layoutWeight(1)
+            .onClick(() => {
+              this.showProblems = true;
+            })
+          Button('全览').fontSize(12).height(40).layoutWeight(1)
+            .onClick(() => {
+              this.showOverview = true;
+            })
+          Button('重连').fontSize(12).height(40).layoutWeight(1)
+            .onClick(() => {
+              this.connect();
+            })
+          Button('关闭').fontSize(12).height(40).layoutWeight(1)
+            .onClick(() => {
+              router.back();
+            })
+        }
+        .padding(8)
+        .width('100%')
+        .backgroundColor('#99000000')
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Black)
+
+      if (this.showOverview) {
+        Column({ space: 10 }) {
+          Row() {
+            Text('课件全览').fontSize(18).fontWeight(FontWeight.Bold)
+            Blank()
+            Button('关闭').fontSize(13).height(32).onClick(() => {
+              this.showOverview = false;
+            })
+          }
+          .width('100%')
+
+          Grid() {
+            ForEach(this.slides(), (slide: Slide, index: number) => {
+              GridItem() {
+                Column({ space: 4 }) {
+                  Image(slide.cover).width('100%').height(84).objectFit(ImageFit.Cover)
+                    .borderRadius(6)
+                  Text((index + 1).toString()).fontSize(11).fontColor('#666666')
+                }
+                .onClick(() => {
+                  this.page = index;
+                  this.showOverview = false;
+                })
+              }
+            }, (slide: Slide, index: number) => slide.id + index)
+          }
+          .columnsTemplate('1fr 1fr 1fr')
+          .columnsGap(8)
+          .rowsGap(10)
+          .layoutWeight(1)
+          .width('100%')
+        }
+        .padding(16)
+        .width('92%')
+        .height('78%')
+        .backgroundColor(Color.White)
+        .borderRadius(18)
+      }
+
+      if (this.showProblems) {
+        Column({ space: 10 }) {
+          Row() {
+            Text('随堂答题').fontSize(18).fontWeight(FontWeight.Bold)
+            Blank()
+            Button('关闭').fontSize(13).height(32).onClick(() => {
+              this.showProblems = false;
+            })
+          }
+          .width('100%')
+
+          if (this.problems.length === 0) {
+            Text('本节课暂未收到题目').fontSize(13).fontColor('#888888')
+          }
+          List({ space: 10 }) {
+            ForEach(this.problems, (problem: Problem) => {
+              ListItem() {
+                this.ProblemCard(problem)
+              }
+            }, (problem: Problem) => problem.id)
+          }
+          .layoutWeight(1)
+          .width('100%')
+        }
+        .padding(16)
+        .width('92%')
+        .height('78%')
+        .backgroundColor('#F2F2F5')
+        .borderRadius(18)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(Color.Black)
+  }
+}

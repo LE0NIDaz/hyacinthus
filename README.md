@@ -1,26 +1,27 @@
 # 风信子 · 雨课堂学生客户端
 
-一个面向学生的雨课堂（Yuketang）第三方客户端，Android 与 iOS/iPadOS 双端，纯本地直连官方接口、无中间服务器。
+一个面向学生的雨课堂（Yuketang）第三方客户端，Android、iOS/iPadOS、HarmonyOS 三端，纯本地直连官方接口、无中间服务器。
 
 - Android：Java + 原生 Activity，`minSdk 26 / targetSdk 35`，包名 `io.github.rainstudent`
 - iOS/iPadOS：SwiftUI，最低 iOS 17.6，Bundle ID `com.hyacinthus.rainclassroom`
+- HarmonyOS：ArkTS + ArkUI，最低 HarmonyOS 5.0（API 12），Bundle ID `com.hyacinthus.harmony`
 
 > 本项目仅用于个人学习与技术研究。请不要用于代签、伪造考勤等违反校纪校规的行为。
 
 ## 功能
 
-| 功能 | Android | iOS |
-|---|:--:|:--:|
-| 扫码登录、多账号切换 | ✅ | ✅ |
-| 手机号 + 验证码 / 手机号 + 密码登录 | ❌ | ❌ |
-| 课堂列表、签到（`source:21`） | ✅ | ✅ |
-| 课件实时跟随（WebSocket `slidenav`） | ✅ | ✅ |
-| 课件全览、图片预缓存（12h / 约 300 张） | ✅ | ✅ |
-| 随堂答题：单选 / 多选 / 填空 / 主观 | ✅ | ✅ |
-| 超时补交（`/problem/retry`） | ✅ | ✅ |
-| 位置签到（经纬度 + 范围校验） | ✅ | ✅ |
-| 课件导出 PDF | ✅ | ✅ |
-| 离线查看已缓存课件 | ✅ | ✅ |
+| 功能 | Android | iOS | HarmonyOS |
+|---|:--:|:--:|:--:|
+| 扫码登录、多账号切换 | ✅ | ✅ | ✅ |
+| 手机号 + 验证码 / 手机号 + 密码登录 | ❌ | ❌ | ❌ |
+| 课堂列表、签到（`source:21`） | ✅ | ✅ | ✅ |
+| 课件实时跟随（WebSocket `slidenav`） | ✅ | ✅ | ✅ |
+| 课件全览、图片预缓存（12h / 约 300 张） | ✅ | ✅ | ⚠️ 仅全览 |
+| 随堂答题：单选 / 多选 / 填空 / 主观 | ✅ | ✅ | ✅ |
+| 超时补交（`/problem/retry`） | ✅ | ✅ | ✅ |
+| 位置签到（经纬度 + 范围校验） | ✅ | ✅ | ✅ |
+| 课件导出 PDF | ✅ | ✅ | ❌ |
+| 离线查看已缓存课件 | ✅ | ✅ | ❌ |
 
 手机号登录未实现：官方登录页使用腾讯验证码，在普通 WebView 中白屏/被裁切，故入口已隐藏。
 
@@ -29,6 +30,7 @@
 ```
 android-client/   Android 源码、构建脚本（javac + d8 + aapt2，无需 Gradle）
 ios-client/       iOS SwiftUI 工程（XcodeGen），含 Info.plist 配置
+harmony-client/   HarmonyOS ArkTS 工程（DevEco Studio / hvigor）
 notes/            交接文档、协议记录、实验与测试报告
 scripts/          逆向/抓包/探测脚本（Python、Node）
 artifacts/        已构建的 APK 与未签名 IPA
@@ -68,6 +70,19 @@ zip -qr Hyacinthus-unsigned.ipa Payload
 
 CI：推送到 `main` 后，`.github/workflows/ios.yml` 会在 macOS runner 上自动产出
 `Hyacinthus-unsigned.ipa` artifact。真机安装需自行签名（见下）。
+
+### HarmonyOS（Windows / macOS）
+
+需要 DevEco Studio 26.0+（自带 HarmonyOS SDK 与 hvigor）。
+
+```powershell
+$env:DEVECO_SDK_HOME = 'D:\DevEco Studio\sdk'
+cd harmony-client
+& 'D:\DevEco Studio\tools\hvigor\bin\hvigorw.bat' assembleHap --no-daemon
+```
+
+产物：`entry/build/default/outputs/default/entry-default-unsigned.hap`。
+真机安装需在 DevEco 中登录华为账号并开启自动签名，再用 `hdc install` 安装。
 
 ## 安装
 

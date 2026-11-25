@@ -11,6 +11,14 @@ android-client/app/build/
 android-client/.gradle/
 ios-client/build/
 ios-client/signed/
+harmony-client/build/
+harmony-client/.hvigor/
+harmony-client/.idea/
+harmony-client/entry/build/
+harmony-client/oh_modules/
+harmony-client/local.properties
+harmony-client/build.log
+*.hap
 **/DerivedData/
 xcuserdata/
 *.xcuserstate
