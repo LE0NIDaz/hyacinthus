@@ -1,4 +1,5 @@
 import { http } from '@kit.NetworkKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   Account, AnswerResult, CheckinEnvelope, GeoResponse, GeoState, Lesson, LessonEntry, LessonListEnvelope,
   LessonRow, LoginResult, Presentation, PresentationData, PresentationEnvelope, Problem, ProblemNode,
@@ -66,6 +67,32 @@ export class YktApi {
     return JSON.stringify(response.result);
   }
 
+  /** 鸿蒙返回的响应头大小写不固定，统一按小写匹配。 */
+  private headerValues(response: http.HttpResponse, name: string): string[] {
+    const headers = response.header as Record<string, Object>;
+    const values: string[] = [];
+    const keys: string[] = Object.keys(headers);
+    const target = name.toLowerCase();
+    for (const key of keys) {
+      if (key.toLowerCase() !== target) {
+        continue;
+      }
+      const value = headers[key];
+      if (value === undefined || value === null) {
+        continue;
+      }
+      if (Array.isArray(value)) {
+        const list = value as string[];
+        for (const item of list) {
+          values.push(item);
+        }
+      } else {
+        values.push(value as string);
+      }
+    }
+    return values;
+  }
+
   private mergeCookies(existing: string, response: http.HttpResponse): string {
     const map: Map<string, string> = new Map();
     if (existing.length > 0) {
@@ -77,16 +104,12 @@ export class YktApi {
         }
       }
     }
-    const headers = response.header as Record<string, Object>;
-    const raw = headers['set-cookie'];
-    if (raw !== undefined && raw !== null) {
-      const list: string[] = Array.isArray(raw) ? raw as string[] : [raw as string];
-      for (const item of list) {
-        const pair: string = item.split(';')[0];
-        const index: number = pair.indexOf('=');
-        if (index > 0) {
-          map.set(pair.substring(0, index).trim(), pair.substring(index + 1).trim());
-        }
+    const list: string[] = this.headerValues(response, 'set-cookie');
+    for (const item of list) {
+      const pair: string = item.split(';')[0];
+      const index: number = pair.indexOf('=');
+      if (index > 0) {
+        map.set(pair.substring(0, index).trim(), pair.substring(index + 1).trim());
       }
     }
     const result: string[] = [];
@@ -98,16 +121,8 @@ export class YktApi {
   }
 
   private headerValue(response: http.HttpResponse, name: string): string {
-    const headers = response.header as Record<string, Object>;
-    const value = headers[name];
-    if (value === undefined || value === null) {
-      return '';
-    }
-    if (Array.isArray(value)) {
-      const list = value as string[];
-      return list.length > 0 ? list[0] : '';
-    }
-    return value as string;
+    const values: string[] = this.headerValues(response, name);
+    return values.length > 0 ? values[0] : '';
   }
 
   async profile(cookie: string): Promise<ProfileInfo> {
@@ -438,8 +453,10 @@ export class YktApi {
     const body = JSON.stringify({ token: token });
     const response = await this.send('/api/v3/user/login', http.RequestMethod.POST, '', '', body, '');
     const env = JSON.parse(this.text(response)) as QrEnvelope;
+    hilog.info(0x0000, 'Hyacinthus', 'poll login code=%{public}d http=%{public}d', env.code, response.responseCode);
     if (env.code === 0) {
       const cookie = this.mergeCookies('', response);
+      hilog.info(0x0000, 'Hyacinthus', 'login cookie length=%{public}d', cookie.length);
       if (cookie.length === 0) {
         throw new ApiError('登录未返回会话 Cookie，请重新扫码');
       }

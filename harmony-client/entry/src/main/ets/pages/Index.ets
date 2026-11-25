@@ -26,6 +26,7 @@ struct Index {
 
   private store: Store = Store.shared();
   private loginTimer: number = -1;
+  private loginGeneration: number = 0;
   private geoEntry: LessonEntry | null = null;
 
   aboutToAppear(): void {
@@ -48,7 +49,7 @@ struct Index {
   }
 
   private syncAccounts(): void {
-    this.accounts = this.store.accounts;
+    this.accounts = this.store.accounts.slice();
     this.activeUid = this.store.activeUid;
     const account = this.store.active();
     this.activeName = account === null ? '' : (account.name.length > 0 ? account.name : account.uid);
@@ -64,7 +65,7 @@ struct Index {
     this.statusText = '正在读取课堂…';
     try {
       this.lessons = await YktApi.shared().activeLessons(account.cookie);
-      this.statusText = this.lessons.length > 0 ? '' : '当前没有进行中的课堂';
+      this.statusText = '';
     } catch (error) {
       this.statusText = (error as Error).message;
     } finally {
@@ -111,14 +112,23 @@ struct Index {
   // ---------------- 扫码登录 ----------------
 
   private startLogin(): void {
+    this.stopLoginPolling();
+    this.loginGeneration = this.loginGeneration + 1;
+    const generation = this.loginGeneration;
     this.showLogin = true;
     this.qrImage = '';
     this.loginStatus = '正在生成二维码…';
     YktApi.shared().qrPreInfo().then((info: QrInfo) => {
+      if (generation !== this.loginGeneration) {
+        return;
+      }
       this.qrImage = this.normalizeQr(info.image);
       this.loginStatus = '请用雨课堂 App 扫码';
-      this.pollLogin(info.token);
+      this.pollLogin(info.token, generation);
     }).catch((error: Error) => {
+      if (generation !== this.loginGeneration) {
+        return;
+      }
       this.loginStatus = error.message;
     });
   }
@@ -130,35 +140,49 @@ struct Index {
     return 'data:image/png;base64,' + image;
   }
 
-  private pollLogin(token: string): void {
+  private pollLogin(token: string, generation: number): void {
     this.stopLoginPolling();
     this.loginTimer = setInterval(() => {
       YktApi.shared().pollLogin(token).then((result) => {
+        if (generation !== this.loginGeneration) {
+          return;
+        }
         if (result === null) {
           return;
         }
-        this.stopLoginPolling();
+        this.clearLoginTimer();
         const account: Account = {
           uid: result.uid, name: result.name, school: result.school, cookie: result.cookie
         };
         this.store.saveAccount(account).then(() => {
+          if (generation !== this.loginGeneration) {
+            return;
+          }
           this.showLogin = false;
           this.syncAccounts();
           this.refreshLessons();
           promptAction.showToast({ message: '登录成功' });
         });
       }).catch((error: Error) => {
+        if (generation !== this.loginGeneration) {
+          return;
+        }
         this.loginStatus = error.message;
         this.stopLoginPolling();
       });
     }, 1200);
   }
 
-  private stopLoginPolling(): void {
+  private clearLoginTimer(): void {
     if (this.loginTimer !== -1) {
       clearInterval(this.loginTimer);
       this.loginTimer = -1;
     }
+  }
+
+  private stopLoginPolling(): void {
+    this.loginGeneration = this.loginGeneration + 1;
+    this.clearLoginTimer();
   }
 
   // ---------------- 位置签到 ----------------
