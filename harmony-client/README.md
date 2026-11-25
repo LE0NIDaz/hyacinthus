@@ -48,10 +48,11 @@ $hdc = 'D:\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe'
 - 课件加载、WebSocket `slidenav` 跟随翻页、全览缩略图
 - 随堂答题：单选 / 多选 / 填空，提交失败自动走 `/problem/retry` 补交
 - 位置签到：teacher-state → eligibility → 定位 → preview → 范围校验 → submit
+- 课件磁盘缓存：整套课件 JSON + 全部页面图片落到 `filesDir`，可在「课件」页离线打开或删除
+- PDF 导出：把缓存的 JPEG 直接嵌入 PDF（DCTDecode），通过系统文件选择器保存
 
 ## 未实现 / 待验证
 
-- 课件导出 PDF
-- 课件磁盘缓存与离线查看
-- 真实课堂下的 WebSocket 跟随与答题联调
+- 缓存没有过期时间与容量上限，需在「设置 → 清空课件缓存」手动清理
+- 真实课堂下的 WebSocket 跟随、答题提交、PDF 导出尚未联调
 - 手机号验证码 / 手机号密码登录（与 Android、iOS 一致暂不提供）

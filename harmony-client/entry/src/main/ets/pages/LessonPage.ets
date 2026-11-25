@@ -1,11 +1,15 @@
 import { router, promptAction } from '@kit.ArkUI';
+import { common } from '@kit.AbilityKit';
 import { YktApi } from '../common/Api';
+import { CacheStore } from '../common/FileCache';
+import { PdfExporter } from '../common/PdfExport';
 import { LessonSocket } from '../common/Socket';
 import { Store } from '../common/Store';
 import { Account, AnswerResult, LessonEntry, Presentation, Problem, ProblemOption, Slide } from '../common/Models';
 
 interface LessonParams {
   lessonId: string;
+  offline: boolean;
 }
 
 interface WsSlide {
@@ -32,17 +36,29 @@ struct LessonPage {
   @State problems: Problem[] = [];
   @State answers: Map<string, string> = new Map();
   @State submitting: string = '';
+  @State exporting: boolean = false;
+  @State exportStatus: string = '';
 
   private lessonId: string = '';
+  private offline: boolean = false;
   private entry: LessonEntry | null = null;
   private socket: LessonSocket | null = null;
   private presentationId: string = '';
+  private context: common.UIAbilityContext | null = null;
 
   aboutToAppear(): void {
+    this.context = getContext(this) as common.UIAbilityContext;
     const params = router.getParams() as LessonParams;
-    this.lessonId = params !== undefined && params !== null ? params.lessonId : '';
+    this.lessonId = params !== undefined && params !== null && params.lessonId !== undefined ? params.lessonId : '';
+    this.offline = params !== undefined && params !== null && params.offline === true;
     this.entry = Store.shared().entries.get(this.lessonId) ?? null;
     if (this.entry === null) {
+      const cached = CacheStore.loadPresentation(this.context, this.lessonId);
+      if (cached !== null) {
+        this.applyPresentation(cached, -1);
+        this.status = '离线课件';
+        return;
+      }
       this.status = '课堂会话已失效，请重新签到';
       return;
     }
@@ -52,7 +68,9 @@ struct LessonPage {
     } else {
       this.status = '正在等待老师放映课件…';
     }
-    this.connect();
+    if (!this.offline) {
+      this.connect();
+    }
   }
 
   aboutToDisappear(): void {
@@ -175,16 +193,29 @@ struct LessonPage {
       const result = await YktApi.shared().presentation(id, this.entry, account);
       this.applyPresentation(result, -1);
       Store.shared().cachePresentation(this.entry);
+      this.persist(result);
     } catch (error) {
       try {
         await YktApi.shared().refreshTokens(this.entry, account);
         const retry = await YktApi.shared().presentation(id, this.entry, account);
         this.applyPresentation(retry, -1);
         Store.shared().cachePresentation(this.entry);
+        this.persist(retry);
       } catch (retryError) {
         this.status = (retryError as Error).message;
       }
     }
+  }
+
+  /** 写入磁盘缓存并后台预取整份课件图片。 */
+  private persist(presentation: Presentation): void {
+    const context = this.context;
+    if (context === null) {
+      return;
+    }
+    CacheStore.savePresentation(context, this.lessonId, presentation).then(() => {
+      CacheStore.prefetch(context, presentation);
+    }).catch(() => {});
   }
 
   private applyPresentation(presentation: Presentation, index: number): void {
@@ -236,7 +267,15 @@ struct LessonPage {
 
   private coverUrl(): string {
     const slide = this.currentSlide();
-    return slide === null ? '' : slide.cover;
+    if (slide === null) {
+      return '';
+    }
+    return this.slideSource(slide);
+  }
+
+  private slideSource(slide: Slide): string {
+    const context = this.context;
+    return context === null ? slide.cover : CacheStore.localSlide(context, slide);
   }
 
   private slides(): Slide[] {
@@ -277,8 +316,33 @@ struct LessonPage {
     }
   }
 
-  private toggle(problem: Problem, label: string): void {
-    const current = this.answers.get(problem.id) ?? '';
+  private async exportPdf(): Promise<void> {
+    const context = this.context;
+    const presentation = this.presentation;
+    if (context === null || presentation === null) {
+      promptAction.showToast({ message: '课件还未加载' });
+      return;
+    }
+    if (this.exporting) {
+      return;
+    }
+    this.exporting = true;
+    this.exportStatus = '正在导出 PDF…';
+    try {
+      await PdfExporter.export(context, presentation, (done: number, total: number) => {
+        this.exportStatus = '正在导出 ' + done + ' / ' + total;
+      });
+      this.exportStatus = '';
+      promptAction.showToast({ message: 'PDF 已保存' });
+    } catch (error) {
+      this.exportStatus = '';
+      promptAction.showToast({ message: (error as Error).message });
+    } finally {
+      this.exporting = false;
+    }
+  }
+
+  private toggle(problem: Problem, label: string): void {    const current = this.answers.get(problem.id) ?? '';
     let labels: string[] = current.length === 0 ? [] : current.split(',');
     if (problem.type === 2) {
       const index = labels.indexOf(label);
@@ -393,37 +457,55 @@ struct LessonPage {
         .layoutWeight(1)
         .width('100%')
 
-        Row({ space: 6 }) {
-          Button('上一页').fontSize(12).height(40).layoutWeight(1)
-            .onClick(() => {
-              if (this.page > 0) {
-                this.page = this.page - 1;
-              }
-            })
-          Text(this.pageLabel())
-            .fontSize(12).fontColor(Color.White).width(70).textAlign(TextAlign.Center)
-          Button('下一页').fontSize(12).height(40).layoutWeight(1)
-            .onClick(() => {
-              if (this.presentation !== null && this.page < this.presentation.slides.length - 1) {
-                this.page = this.page + 1;
-              }
-            })
-          Button('答题').fontSize(12).height(40).layoutWeight(1)
-            .onClick(() => {
-              this.showProblems = true;
-            })
-          Button('全览').fontSize(12).height(40).layoutWeight(1)
-            .onClick(() => {
-              this.showOverview = true;
-            })
-          Button('重连').fontSize(12).height(40).layoutWeight(1)
-            .onClick(() => {
-              this.connect();
-            })
-          Button('关闭').fontSize(12).height(40).layoutWeight(1)
-            .onClick(() => {
-              router.back();
-            })
+        Column({ space: 4 }) {
+          Row({ space: 6 }) {
+            Button('上一页').fontSize(12).height(38).layoutWeight(1)
+              .onClick(() => {
+                if (this.page > 0) {
+                  this.page = this.page - 1;
+                }
+              })
+            Text(this.pageLabel())
+              .fontSize(12).fontColor(Color.White).width(70).textAlign(TextAlign.Center)
+            Button('下一页').fontSize(12).height(38).layoutWeight(1)
+              .onClick(() => {
+                if (this.presentation !== null && this.page < this.presentation.slides.length - 1) {
+                  this.page = this.page + 1;
+                }
+              })
+          }
+          .width('100%')
+
+          Row({ space: 6 }) {
+            Button('答题').fontSize(12).height(38).layoutWeight(1)
+              .onClick(() => {
+                this.showProblems = true;
+              })
+            Button('全览').fontSize(12).height(38).layoutWeight(1)
+              .onClick(() => {
+                this.showOverview = true;
+              })
+            Button(this.exporting ? '导出中…' : '导出 PDF')
+              .fontSize(12).height(38).layoutWeight(1)
+              .enabled(!this.exporting)
+              .onClick(() => {
+                this.exportPdf();
+              })
+            Button('重连').fontSize(12).height(38).layoutWeight(1)
+              .onClick(() => {
+                this.connect();
+              })
+            Button('关闭').fontSize(12).height(38).layoutWeight(1)
+              .onClick(() => {
+                router.back();
+              })
+          }
+          .width('100%')
+
+          if (this.exportStatus.length > 0) {
+            Text(this.exportStatus).fontSize(11).fontColor(Color.White).width('100%')
+              .textAlign(TextAlign.Center)
+          }
         }
         .padding(8)
         .width('100%')
@@ -448,7 +530,7 @@ struct LessonPage {
             ForEach(this.slides(), (slide: Slide, index: number) => {
               GridItem() {
                 Column({ space: 4 }) {
-                  Image(slide.cover).width('100%').height(84).objectFit(ImageFit.Cover)
+                  Image(this.slideSource(slide)).width('100%').height(84).objectFit(ImageFit.Cover)
                     .borderRadius(6)
                   Text((index + 1).toString()).fontSize(11).fontColor('#666666')
                 }

@@ -2,6 +2,7 @@ import { router, promptAction } from '@kit.ArkUI';
 import { common, abilityAccessCtrl, Permissions } from '@kit.AbilityKit';
 import { geoLocationManager } from '@kit.LocationKit';
 import { YktApi } from '../common/Api';
+import { CacheStore, CachedInfo } from '../common/FileCache';
 import { Store } from '../common/Store';
 import { Account, Lesson, LessonEntry, Presentation, QrInfo } from '../common/Models';
 
@@ -22,9 +23,11 @@ struct Index {
   @State geoTitle: string = '';
   @State geoStatus: string = '';
   @State geoDetail: string = '';
+  @State cached: CachedInfo[] = [];
   @State currentTab: number = 0;
 
   private store: Store = Store.shared();
+  private context: common.UIAbilityContext | null = null;
   private loginTimer: number = -1;
   private loginGeneration: number = 0;
   private geoEntry: LessonEntry | null = null;
@@ -39,13 +42,30 @@ struct Index {
 
   private async bootstrap(): Promise<void> {
     const context = getContext(this) as common.UIAbilityContext;
+    this.context = context;
     await this.store.init(context);
     this.syncAccounts();
+    this.refreshCache();
     if (this.store.active() !== null) {
       await this.refreshLessons();
     } else {
       this.statusText = '请先在「设置」里扫码登录';
     }
+  }
+
+  private refreshCache(): void {
+    const context = this.context;
+    if (context === null) {
+      return;
+    }
+    this.cached = CacheStore.list(context);
+  }
+
+  private timeText(millis: number): string {
+    const date = new Date(millis);
+    const pad = (value: number): string => value < 10 ? '0' + value : value.toString();
+    return (date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' +
+      pad(date.getHours()) + ':' + pad(date.getMinutes());
   }
 
   private syncAccounts(): void {
@@ -284,6 +304,7 @@ struct Index {
     return ids;
   }
 
+
   // ---------------- UI ----------------
 
   @Builder
@@ -380,26 +401,59 @@ struct Index {
   CoursewareTab() {
     Scroll() {
       Column({ space: 12 }) {
-        Text('已加载课件').fontSize(22).fontWeight(FontWeight.Bold).width('100%').padding({ top: 8 })
-        Text('本次运行中已打开的课件会出现在这里').fontSize(13).fontColor('#888888').width('100%')
-        ForEach(this.cachedIds(), (lessonId: string) => {
-          Row() {
+        Row() {
+          Text('课件缓存').fontSize(22).fontWeight(FontWeight.Bold)
+          Blank()
+          Button('刷新').fontSize(14).height(32).onClick(() => {
+            this.refreshCache();
+          })
+        }
+        .width('100%')
+        .padding({ top: 8 })
+
+        Text('进入课堂后会自动缓存整份课件，离线也能查看').fontSize(13).fontColor('#888888').width('100%')
+
+        ForEach(this.cached, (item: CachedInfo) => {
+          Row({ space: 8 }) {
             Column({ space: 4 }) {
-              Text(this.store.presentations.get(lessonId)?.title ?? '课堂课件')
-                .fontSize(16).fontWeight(FontWeight.Medium)
-              Text(lessonId).fontSize(12).fontColor('#888888')
+              Text(item.title).fontSize(16).fontWeight(FontWeight.Medium)
+              Text(item.count + ' 页 · ' + this.timeText(item.savedAt)).fontSize(12).fontColor('#888888')
             }
             .alignItems(HorizontalAlign.Start)
-            Blank()
-            Button('打开').fontSize(14).height(32).onClick(() => {
-              router.pushUrl({ url: 'pages/LessonPage', params: { lessonId: lessonId } });
+            .layoutWeight(1)
+            Button('打开').fontSize(13).height(32).onClick(() => {
+              router.pushUrl({
+                url: 'pages/LessonPage',
+                params: { lessonId: item.lessonId, offline: true }
+              });
             })
+            Button('删除').fontSize(13).height(32)
+              .backgroundColor('#FFE9E9').fontColor('#C62828')
+              .onClick(() => {
+                const context = this.context;
+                if (context !== null) {
+                  CacheStore.remove(context, item.lessonId);
+                  this.refreshCache();
+                }
+              })
           }
           .padding(16)
           .width('100%')
           .backgroundColor(Color.White)
           .borderRadius(16)
-        }, (lessonId: string) => lessonId)
+        }, (item: CachedInfo) => item.lessonId)
+
+        if (this.cached.length === 0) {
+          Column({ space: 6 }) {
+            Text('暂无缓存的课件').fontSize(16).fontWeight(FontWeight.Medium)
+            Text('进入任意课堂后会自动缓存').fontSize(13).fontColor('#888888')
+          }
+          .padding(16)
+          .width('100%')
+          .backgroundColor(Color.White)
+          .borderRadius(16)
+          .alignItems(HorizontalAlign.Start)
+        }
       }
       .padding({ left: 16, right: 16, bottom: 24 })
     }
@@ -419,16 +473,29 @@ struct Index {
             .fontSize(17).fontWeight(FontWeight.Medium)
           Text(this.activeUid.length > 0 ? ('UID ' + this.activeUid) : '请扫码登录雨课堂')
             .fontSize(12).fontColor('#888888')
-          Row({ space: 10 }) {
-            Button('扫码登录').fontSize(14).height(36).onClick(() => {
+          Flex({ wrap: FlexWrap.Wrap }) {
+            Button('扫码登录').fontSize(14).height(36).margin({ right: 10, top: 6 }).onClick(() => {
               this.startLogin();
             })
             Button('重新读取课堂').fontSize(14).height(36)
               .backgroundColor('#E8E0FF').fontColor('#5B3FD9')
+              .margin({ right: 10, top: 6 })
               .onClick(() => {
                 this.refreshLessons();
               })
+            Button('清空课件缓存').fontSize(14).height(36)
+              .backgroundColor('#F0F0F3').fontColor('#444444')
+              .margin({ top: 6 })
+              .onClick(() => {
+                const context = this.context;
+                if (context !== null) {
+                  CacheStore.clear(context);
+                  this.refreshCache();
+                  promptAction.showToast({ message: '已清空课件缓存' });
+                }
+              })
           }
+          .width('100%')
         }
         .padding(16)
         .width('100%')
@@ -502,6 +569,9 @@ struct Index {
       .height('100%')
       .onChange((index: number) => {
         this.currentTab = index;
+        if (index === 1) {
+          this.refreshCache();
+        }
       })
 
       if (this.showLogin) {
