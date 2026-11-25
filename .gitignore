@@ -1,5 +1,6 @@
 # 密钥与本地私有资料
 notes/secrets.local.md
+Huawei.txt
 风信子应用签名/
 *.jks
 *.keystore

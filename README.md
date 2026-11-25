@@ -4,7 +4,7 @@
 
 - Android：Java + 原生 Activity，`minSdk 26 / targetSdk 35`，包名 `io.github.rainstudent`
 - iOS/iPadOS：SwiftUI，最低 iOS 17.6，Bundle ID `com.hyacinthus.rainclassroom`
-- HarmonyOS：ArkTS + ArkUI，最低 HarmonyOS 5.0（API 12），Bundle ID `com.hyacinthus.harmony`
+- HarmonyOS：ArkTS + ArkUI，最低 HarmonyOS 5.0（API 12），Bundle ID `com.hyacinthus.hmos`
 
 > 本项目仅用于个人学习与技术研究。请不要用于代签、伪造考勤等违反校纪校规的行为。
 
