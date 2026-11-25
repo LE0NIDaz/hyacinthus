@@ -2,7 +2,7 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "风信子：雨课堂学生客户端"
+      "value": "风信子：大学生课堂学习助手"
     },
     {
       "name": "EntryAbility_desc",
@@ -14,7 +14,7 @@
     },
     {
       "name": "location_reason",
-      "value": "用于位置签到"
+      "value": "用于课堂位置确认"
     }
   ]
 }

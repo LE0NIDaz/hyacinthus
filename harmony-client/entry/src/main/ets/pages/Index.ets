@@ -145,7 +145,7 @@ struct Index {
     try {
       const entry = await YktApi.shared().checkin(lesson.id, account);
       this.store.entries.set(lesson.id, entry);
-      promptAction.showToast({ message: '签到成功' });
+      promptAction.showToast({ message: '已进入课堂' });
     } catch (error) {
       promptAction.showToast({ message: (error as Error).message });
     } finally {
@@ -167,7 +167,7 @@ struct Index {
         return;
       }
       this.qrImage = this.normalizeQr(info.image);
-      this.loginStatus = '请用雨课堂 App 扫码';
+      this.loginStatus = '请用课堂 App 扫码';
       this.pollLogin(info.token, generation);
     }).catch((error: Error) => {
       if (generation !== this.loginGeneration) {
@@ -236,7 +236,7 @@ struct Index {
     this.clearLoginTimer();
   }
 
-  // ---------------- 位置签到 ----------------
+  // ---------------- 位置确认 ----------------
 
   private async openGeo(lesson: Lesson): Promise<void> {
     const account = this.store.active();
@@ -245,7 +245,7 @@ struct Index {
       return;
     }
     this.geoTitle = lesson.title;
-    this.geoStatus = '正在获取签到状态…';
+    this.geoStatus = '正在获取课堂状态…';
     this.geoDetail = '';
     this.showGeo = true;
     this.busy = true;
@@ -257,10 +257,10 @@ struct Index {
         this.geoStatus = state.message;
         return;
       }
-      this.geoStatus = '正在检查签到资格…';
+      this.geoStatus = '正在检查课堂资格…';
       const eligibility = await YktApi.shared().geoEligibility(entry, account);
       if (eligibility.code !== 0) {
-        this.geoStatus = eligibility.message.length > 0 ? eligibility.message : '签到资格校验失败';
+        this.geoStatus = eligibility.message.length > 0 ? eligibility.message : '课堂资格校验失败';
         return;
       }
       this.geoStatus = '正在获取定位…';
@@ -270,22 +270,22 @@ struct Index {
       const accuracy = location.accuracy;
       const distance = this.distance(lat, lng, state.centerLat, state.centerLng);
       this.geoDetail = '当前位置 ' + lat.toFixed(6) + ', ' + lng.toFixed(6) +
-        '（精度约 ' + accuracy.toFixed(0) + ' 米）\n距签到中心约 ' + distance.toFixed(0) +
+        '（精度约 ' + accuracy.toFixed(0) + ' 米）\n距课堂中心约 ' + distance.toFixed(0) +
         ' 米，允许范围 ' + state.radius + ' 米';
-      this.geoStatus = '正在校验签到范围…';
+      this.geoStatus = '正在校验课堂范围…';
       await YktApi.shared().geoPreview(entry, account, lat, lng);
       if (distance > state.radius) {
-        this.geoStatus = '未进入签到范围（距离 ' + distance.toFixed(0) + ' 米，范围 ' + state.radius + ' 米）';
+        this.geoStatus = '未进入课堂范围（距离 ' + distance.toFixed(0) + ' 米，范围 ' + state.radius + ' 米）';
         return;
       }
-      this.geoStatus = '正在提交签到…';
+      this.geoStatus = '正在提交…';
       const result = await YktApi.shared().geoSubmit(entry, account, lat, lng, accuracy, '');
       if (result.code === 0) {
-        this.geoStatus = '签到成功';
+        this.geoStatus = '已进入课堂';
         this.geoDetail = '位置 ' + lat.toFixed(6) + ', ' + lng.toFixed(6) +
           '\n距中心 ' + distance.toFixed(0) + ' 米';
       } else {
-        this.geoStatus = result.message.length > 0 ? result.message : '签到失败（HTTP ' + result.status + '）';
+        this.geoStatus = result.message.length > 0 ? result.message : '提交失败（HTTP ' + result.status + '）';
       }
     } catch (error) {
       this.geoStatus = (error as Error).message;
@@ -306,7 +306,7 @@ struct Index {
       }
     }
     if (!granted) {
-      throw new Error('未授予定位权限，无法完成位置签到');
+      throw new Error('未授予定位权限，无法完成位置确认');
     }
     const request: geoLocationManager.CurrentLocationRequest = {
       priority: geoLocationManager.LocationRequestPriority.FIRST_FIX,
@@ -350,13 +350,13 @@ struct Index {
         .fontColor('#888888')
         .width('100%')
       Row({ space: 10 }) {
-        Button(this.signingId === lesson.id ? '签到中…' : '进入课堂')
+        Button(this.signingId === lesson.id ? '进入中…' : '进入课堂')
           .fontSize(14)
           .height(36)
           .onClick(() => {
             this.enterLesson(lesson);
           })
-        Button('仅签到')
+        Button('仅进入课堂')
           .fontSize(14)
           .height(36)
           .backgroundColor('#E8E0FF')
@@ -364,7 +364,7 @@ struct Index {
           .onClick(() => {
             this.signIn(lesson);
           })
-        Button('位置签到')
+        Button('位置确认')
           .fontSize(14)
           .height(36)
           .backgroundColor('#E8E0FF')
@@ -502,7 +502,7 @@ struct Index {
         Column({ space: 8 }) {
           Text(this.activeName.length > 0 ? this.activeName : '未登录')
             .fontSize(17).fontWeight(FontWeight.Medium)
-          Text(this.activeUid.length > 0 ? ('UID ' + this.activeUid) : '请扫码登录雨课堂')
+          Text(this.activeUid.length > 0 ? ('UID ' + this.activeUid) : '请扫码登录课堂账号')
             .fontSize(12).fontColor('#888888')
           Flex({ wrap: FlexWrap.Wrap }) {
             Button('扫码登录').fontSize(14).height(36).margin({ right: 10, top: 6 }).onClick(() => {
@@ -644,7 +644,7 @@ struct Index {
 
       if (this.showGeo) {
         Column({ space: 12 }) {
-          Text('位置签到').fontSize(20).fontWeight(FontWeight.Bold)
+          Text('位置确认').fontSize(20).fontWeight(FontWeight.Bold)
           Text(this.geoTitle).fontSize(13).fontColor('#888888')
           Text(this.geoStatus).fontSize(16).width('100%')
           if (this.geoDetail.length > 0) {

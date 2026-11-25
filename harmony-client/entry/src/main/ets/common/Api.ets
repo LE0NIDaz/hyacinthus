@@ -249,7 +249,7 @@ export class YktApi {
     hilog.info(0x0000, 'Hyacinthus', 'checkin token=%{public}d bearer=%{public}d',
       token === undefined ? -1 : token.length, bearer.length);
     if (token === undefined || token.length === 0) {
-      throw new ApiError('签到成功但未获得课堂令牌，请重试');
+      throw new ApiError('进入课堂成功但未获得课堂令牌，请重试');
     }
     const entry: LessonEntry = {
       lessonId: lessonId, lessonToken: token, bearer: bearer,
@@ -526,15 +526,15 @@ export class YktApi {
 
   private checkinMessage(code: number): string {
     if (code === 50070) {
-      return '雨课堂要求扫描动态二维码，请按教师要求扫码签到';
+      return '课堂平台要求扫描动态二维码，请按教师要求扫码';
     }
     if (code === 50004) {
       return '课堂已结束';
     }
     if (code === 401 || code === 403 || code === 50000) {
-      return '签到未获授权，请在官方课堂页检查登录与签到要求（' + code + '）';
+      return '未获授权，请在课堂页面检查登录与操作要求（' + code + '）';
     }
-    return '雨课堂未接受签到（' + code + '）';
+    return '课堂平台未接受该操作（' + code + '）';
   }
 
   async qrPreInfo(): Promise<QrInfo> {
@@ -580,7 +580,7 @@ export class YktApi {
     throw new ApiError('登录失败（' + env.code + '）');
   }
 
-  // ---------- 位置签到 ----------
+  // ---------- 位置确认 ----------
 
   private geoPath(name: string, entry: LessonEntry, extra: string): string {
     let query = 'lesson_id=' + entry.lessonId + '&lessonId=' + entry.lessonId;
@@ -595,10 +595,10 @@ export class YktApi {
       account.cookie, entry.bearer, '', SITE + '/lesson/fullscreen/v3/' + entry.lessonId);
     const env = JSON.parse(this.text(response)) as ApiEnvelopeLike;
     const fallback: GeoState = {
-      active: false, centerLat: 0, centerLng: 0, radius: 0, endMs: 0, message: '老师未开启位置签到或签到已结束'
+      active: false, centerLat: 0, centerLng: 0, radius: 0, endMs: 0, message: '老师未开启位置确认或已结束'
     };
     if (env.code !== 0 || env.data === undefined || env.data === null) {
-      fallback.message = env.code === 0 ? fallback.message : '无法获取位置签到状态（' + env.code + '）';
+      fallback.message = env.code === 0 ? fallback.message : '无法获取位置确认状态（' + env.code + '）';
       return fallback;
     }
     const data = env.data as GeoData;
@@ -611,7 +611,7 @@ export class YktApi {
     const active = lat !== 0 && lng !== 0 && radius > 0 && (endMs === 0 || endMs > Date.now()) && status !== 'ended';
     return {
       active: active, centerLat: lat, centerLng: lng, radius: radius, endMs: endMs,
-      message: active ? '' : '老师未开启位置签到或签到已结束'
+      message: active ? '' : '老师未开启位置确认或已结束'
     };
   }
 

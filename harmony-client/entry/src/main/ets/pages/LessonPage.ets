@@ -69,7 +69,7 @@ struct LessonPage {
         this.status = '离线课件';
         return;
       }
-      this.status = '课堂会话已失效，请重新签到';
+      this.status = '课堂会话已失效，请重新进入课堂';
       return;
     }
     const cached = Store.shared().presentations.get(this.lessonId);

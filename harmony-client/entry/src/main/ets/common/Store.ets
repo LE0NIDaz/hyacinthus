@@ -20,7 +20,7 @@ export class Store {
   busy: boolean = false;
   /** lessonId -> 已拉取到的课件 */
   presentations: Map<string, Presentation> = new Map();
-  /** lessonId -> 本次签到的课堂会话 */
+  /** lessonId -> 本次进入课堂的会话 */
   entries: Map<string, LessonEntry> = new Map();
 
   static shared(): Store {

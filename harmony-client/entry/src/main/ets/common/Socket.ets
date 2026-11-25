@@ -3,7 +3,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
 /**
- * 雨课堂课堂 WebSocket：hello / 30 秒心跳 / 断线重连。
+ * 课堂 WebSocket：hello / 30 秒心跳 / 断线重连。
  */
 export class LessonSocket {
   private ws: webSocket.WebSocket | null = null;
