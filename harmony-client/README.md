@@ -1,12 +1,13 @@
 # 风信子（雨课堂学生端 · HarmonyOS）
 
-ArkTS + ArkUI 的 HarmonyOS 客户端，功能与 Android 1.0.1 / iOS 版对齐（PDF 导出与磁盘缓存暂未实现）。
+ArkTS + ArkUI 的 HarmonyOS 客户端，功能与 Android 1.0.1 / iOS 版对齐。
 
 ## 环境
 
 - DevEco Studio 26.0（内置 HarmonyOS SDK API 26、hvigor 6.26.20、hdc）
+- 包名：`com.hyacinthus.hmos`（AGC 新控制台不允许包名含保留字 `harmony`）
 - 目标设备：HarmonyOS 5.0 及以上（工程 `compatibleSdkVersion` 为 `5.0.0(12)`）
-- 已在 Mate 80 Pro（HarmonyOS 7.0.0.111）上验证编译与安装
+- 已在 Mate 80 Pro、MatePad 11.5 S（HarmonyOS 7.0.0.111）上验证编译与安装
 
 ## 目录
 
@@ -54,5 +55,26 @@ $hdc = 'D:\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe'
 ## 未实现 / 待验证
 
 - 缓存没有过期时间与容量上限，需在「设置 → 清空课件缓存」手动清理
-- 真实课堂下的 WebSocket 跟随、答题提交、PDF 导出尚未联调
 - 手机号验证码 / 手机号密码登录（与 Android、iOS 一致暂不提供）
+
+## 签名说明
+
+- 调试签名：DevEco 自动签名，Profile 设备列表为 Mate 80 Pro 与 MatePad 11.5 S 两台；换机需重新生成
+- 发布签名：AGC 已创建发布证书 `HyacinthusRelease` 与发布 Profile（包名 `com.hyacinthus.hmos`），
+  私钥与材料在 `风信子应用签名/harmony-release.{p12,cer,p7b}`（不随仓库分发）。
+  构建发布包：
+
+```powershell
+$java = 'D:\DevEco Studio\jbr\bin\java.exe'
+$jar  = 'D:\DevEco Studio\sdk\default\openharmony\toolchains\lib\hap-sign-tool.jar'
+$dir  = 'd:\Yuketang-Tools\风信子应用签名'
+$pw   = '<harmony-release.properties 中的密码>'
+& $java -jar $jar sign-app -mode localSign -keyAlias releaseKey -keyPwd $pw `
+  -appCertFile "$dir\harmony-release.cer" -profileFile "$dir\harmony-release.p7b" `
+  -inFile entry\build\default\outputs\default\entry-default-unsigned.hap `
+  -signAlg SHA256withECDSA -keystoreFile "$dir\harmony-release.p12" -keystorePwd $pw `
+  -outFile entry\build\default\outputs\default\entry-default-release.hap `
+  -compatibleVersion 12 -signCode 1
+```
+
+发布签名包仅供 AGC/AppGallery 上架使用，无法用 `hdc install` 直接侧载（会报 not trusted app source）。
