@@ -425,9 +425,16 @@ export class YktApi {
           const option: ProblemOption = { label: this.letter(i), text: item as string };
           options.push(option);
         } else {
-          const obj = item as ProblemOption;
-          const label = obj.label !== undefined && obj.label.length > 0 ? obj.label : this.letter(i);
-          const option: ProblemOption = { label: label, text: obj.text };
+          const obj = item as Record<string, Object>;
+          const labelRaw = obj['label'] !== undefined ? obj['label'] : obj['key'];
+          let textRaw = obj['text'] !== undefined ? obj['text'] : obj['value'];
+          if (textRaw === undefined) {
+            textRaw = obj['content'] !== undefined ? obj['content'] : obj['title'];
+          }
+          const label = labelRaw !== undefined && labelRaw !== null && labelRaw.toString().length > 0 ?
+            labelRaw.toString() : this.letter(i);
+          const text = textRaw !== undefined && textRaw !== null ? textRaw.toString() : '';
+          const option: ProblemOption = { label: label, text: text };
           options.push(option);
         }
       }
