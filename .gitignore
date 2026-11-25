@@ -42,3 +42,4 @@ Thumbs.db
 
 # 本地压缩包与临时文件
 artifacts/*.zip
+*.mp4
