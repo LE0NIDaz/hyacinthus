@@ -33,7 +33,7 @@ ios-client/       iOS SwiftUI 工程（XcodeGen），含 Info.plist 配置
 harmony-client/   HarmonyOS ArkTS 工程（DevEco Studio / hvigor）
 notes/            交接文档、协议记录、实验与测试报告
 scripts/          逆向/抓包/探测脚本（Python、Node）
-artifacts/        已构建的 APK、未签名 IPA 与正式签名 HAP
+artifacts/        已构建的 APK 与未签名 IPA（HarmonyOS 仅提供源码，不提供构建产物）
 .github/          GitHub Actions（iOS 未签名 IPA 构建）
 ```
 
@@ -84,8 +84,8 @@ cd harmony-client
 产物：`entry/build/default/outputs/default/entry-default-unsigned.hap`。
 
 签名：
-- 日常测试：在 DevEco 中登录华为账号并勾选「自动生成签名文件」，Profile 会登记 Mate 80 Pro 与 MatePad 11.5 S，构建后 `hdc install -r entry-default-signed.hap`
-- 正式发布：AGC 发布证书 + 发布 Profile（`HyacinthusRelease`），用 `hap-sign-tool` 对 unsigned HAP 签名（参数见 [`harmony-client/README.md`](harmony-client/README.md)）；正式签名包不能 `hdc` 侧载
+- 仅供本人在 Mate 80 Pro 与 MatePad 11.5 S 上测试：在 DevEco 中登录华为账号并勾选「自动生成签名文件」，Profile 会登记这两台设备，构建后 `hdc install -r entry-default-signed.hap`
+- 不提供正式签名包分发；未登记设备需自行构建并用调试签名安装（同样需要登记设备）
 
 ## 安装
 
@@ -94,15 +94,13 @@ cd harmony-client
 - Android：下载 `hyacinthus-1.0.1-release.apk` 直接安装（需允许安装未知来源），或使用仓库内 `artifacts/风信子-1.0.1-release.apk`。
 - iOS：下载 `Hyacinthus-1.0.1-unsigned.ipa`，用 [Sideloadly](https://sideloadly.io/) / AltStore 配合免费 Apple ID 自签；
   免费签名 7 天有效、最多 3 个 App，到期重新签名即可，本地数据不会丢失。
-- HarmonyOS：下载 `Hyacinthus-1.0.1-harmony.hap`（AGC 发布证书正式签名，仅用于归档与正式渠道，不能 `hdc` 侧载）。
-  日常安装到已登记设备请用 DevEco 自动签名生成的调试包。
+- HarmonyOS：不提供构建产物，仓库仅包含源码；请自行编译并用 DevEco 调试签名安装到已登记设备（当前仅 Mate 80 Pro 与 MatePad 11.5 S）。
 
 当前版本校验值（SHA-256）：
 
 ```
 APK  E6419E7932F86A73573A1C503E939FCA4EA2F962FA783FA957354C7A0F55D428
 IPA  31803268BB850F05FE004FFB8BB15329815EE474E8230C6458CFD58FC668C530
-HAP  3D48DB8227149DF24849FABC0A6F08DAA21DA99554B5A18D91F973AD7E917F67
 ```
 
 ## 协议与实现要点
@@ -122,7 +120,7 @@ HAP  3D48DB8227149DF24849FABC0A6F08DAA21DA99554B5A18D91F973AD7E917F67
 - `lesson_info_v2` 对部分课堂返回 500，课件需等教师开始放映后由 WebSocket 下发
 - 位置签到的服务端字段由抓包反推，未在教师真实开启时完整验证
 - iOS 使用免费 Apple ID 自签，7 天需重签一次（功能本身已在 4 台 iPhone/iPad 真机验证正常）
-- HarmonyOS 正式签名包不能直接侧载，日常测试需用 DevEco 调试签名（仅限已登记设备）
+- HarmonyOS 不发布构建产物，仅提供源码；本地测试用 DevEco 调试签名（仅限已登记设备）
 - 未实现手机号登录；无课表功能
 
 ## 许可
