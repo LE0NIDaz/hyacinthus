@@ -76,7 +76,13 @@ struct LessonPage {
     if (cached !== undefined) {
       this.applyPresentation(cached, -1);
     } else {
-      this.status = '正在等待老师放映课件…';
+      const disk = CacheStore.loadPresentation(this.context, this.lessonId);
+      if (disk !== null) {
+        this.applyPresentation(disk, -1);
+        this.status = '已加载上次缓存的课件，等待老师放映…';
+      } else {
+        this.status = '正在等待老师放映课件…';
+      }
     }
     if (!this.offline) {
       this.connect();
@@ -112,7 +118,9 @@ struct LessonPage {
     const socket = new LessonSocket(this.lessonId, this.entry.lessonToken, account.uid, account.cookie);
     socket.onOpen = () => {
       this.connected = true;
-      this.status = this.presentation === null ? '已连接，等待课件…' : '';
+      if (this.presentation === null && this.status.length === 0) {
+        this.status = '已连接，等待课件…';
+      }
       this.tryLessonInfo();
     };
     socket.onClosed = (reason: string) => {
@@ -132,11 +140,19 @@ struct LessonPage {
     }
     hilog.info(0x0000, 'Hyacinthus', 'ws event op=%{public}s', event.op);
     if (event.op === 'hello') {
-      if (event.slideindex !== undefined && event.slideindex !== null) {
-        this.pendingIndex = this.pageForSlide(Number(event.slideindex), event.slideid);
+      const rawIndex = event.slideindex === undefined || event.slideindex === null
+        ? -1 : Number(event.slideindex);
+      const rawPres = this.presentationIdOf(event.presentation);
+      if (rawIndex >= 0) {
+        this.pendingIndex = this.pageForSlide(rawIndex, event.slideid);
       }
+      hilog.info(0x0000, 'Hyacinthus', 'hello si=%{public}d page=%{public}d pres=%{public}s',
+        rawIndex, this.pendingIndex, rawPres);
       const id = this.presentationIdOf(event.presentation);
       if (id.length === 0) {
+        if (this.presentation === null) {
+          this.status = '已连接课堂，等待老师放映课件…';
+        }
         this.tryLessonInfo();
         return;
       }
@@ -187,8 +203,14 @@ struct LessonPage {
       }
       return;
     }
-    if (event.op === 'lessonfinished' || event.op === 'showfinished') {
-      this.status = '老师已结束授课';
+    if (event.op === 'lessonfinished') {
+      this.status = '课堂已结束';
+      return;
+    }
+    if (event.op === 'showfinished' || event.op === 'presentationoff' || event.op === 'presentationstop') {
+      this.status = this.presentation === null
+        ? '老师已结束课件放映' : '老师已结束课件放映，可继续查看课件';
+      return;
     }
   }
 
@@ -373,6 +395,7 @@ struct LessonPage {
     }
     if (this.entry !== null) {
       this.entry.activePresentationId = presentation.id;
+      this.entry.presentation = presentation;
     }
   }
 
