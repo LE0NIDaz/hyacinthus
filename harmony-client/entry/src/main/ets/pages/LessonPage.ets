@@ -14,8 +14,9 @@ interface LessonParams {
 }
 
 interface WsSlide {
-  pres: number;
+  pres: string;
   si: number;
+  sid: string;
 }
 
 interface WsEvent {
@@ -24,6 +25,7 @@ interface WsEvent {
   presentation: Object;
   problem: Object;
   slideindex: number;
+  slideid: string;
 }
 
 @Entry
@@ -131,7 +133,7 @@ struct LessonPage {
     hilog.info(0x0000, 'Hyacinthus', 'ws event op=%{public}s', event.op);
     if (event.op === 'hello') {
       if (event.slideindex !== undefined && event.slideindex !== null) {
-        this.pendingIndex = Number(event.slideindex);
+        this.pendingIndex = this.pageForSlide(Number(event.slideindex), event.slideid);
       }
       const id = this.presentationIdOf(event.presentation);
       if (id.length === 0) {
@@ -156,14 +158,14 @@ struct LessonPage {
           }
         }
         if (si !== undefined && si !== null) {
-          this.page = Number(si);
+          this.page = this.pageForSlide(Number(si), event.slide.sid);
         }
       }
       return;
     }
     if (event.op === 'showpresentation' || event.op === 'presentation') {
       if (event.slideindex !== undefined && event.slideindex !== null) {
-        this.pendingIndex = Number(event.slideindex);
+        this.pendingIndex = this.pageForSlide(Number(event.slideindex), event.slideid);
       }
       const id = this.presentationIdOf(event.presentation);
       if (id.length > 0) {
@@ -209,6 +211,33 @@ struct LessonPage {
     } catch (error) {
       hilog.info(0x0000, 'Hyacinthus', 'lesson_info failed %{public}s', (error as Error).message);
     }
+  }
+
+  /** 服务端 si / slideindex 从 1 开始，数组下标从 0 开始。 */
+  private toPage(index: number): number {
+    const page = index - 1;
+    return page < 0 ? 0 : page;
+  }
+
+  /** 优先按课件里的 index / sid 精确匹配，避免跳过无效页后错位。 */
+  private pageForSlide(index: number, sid: string): number {
+    const presentation = this.presentation;
+    if (presentation === null) {
+      return this.toPage(index);
+    }
+    for (let i = 0; i < presentation.slides.length; i++) {
+      if (presentation.slides[i].index === index) {
+        return i;
+      }
+    }
+    if (sid !== undefined && sid !== null && sid.length > 0) {
+      for (let i = 0; i < presentation.slides.length; i++) {
+        if (presentation.slides[i].id === sid) {
+          return i;
+        }
+      }
+    }
+    return this.toPage(index);
   }
 
   private presentationIdOf(node: Object): string {

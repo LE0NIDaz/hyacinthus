@@ -333,8 +333,11 @@ export class YktApi {
       }
       const node = row.Problem !== undefined && row.Problem !== null ? row.Problem :
         (row.problem !== undefined && row.problem !== null ? row.problem : row.problemData);
+      const slideIndex = row.index !== undefined && row.index !== null
+        ? Number(row.index) : slides.length + 1;
       const slide: Slide = {
         id: id === undefined ? '' : id,
+        index: slideIndex,
         cover: cover,
         problem: this.parseProblem(node, cover)
       };

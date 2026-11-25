@@ -31,6 +31,7 @@ export interface Problem {
 
 export interface Slide {
   id: string;
+  index: number;
   cover: string;
   problem: Problem | null;
 }
@@ -143,6 +144,7 @@ export interface SlideRow {
   Cover: string;
   cover: string;
   cover_url: string;
+  index: number;
   lessonSlideID: string;
   lessonSlideId: string;
   id: string;
