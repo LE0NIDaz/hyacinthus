@@ -1,11 +1,21 @@
-# 密钥与本地私有资料
+# 密钥、签名材料与本地私有资料
 notes/secrets.local.md
 Huawei.txt
 风信子应用签名/
 *.jks
 *.keystore
+*.p12
+*.cer
+*.p7b
+*.provisionprofile
 *.mobileprovision
 local.properties
+# 设备 UDID / Team ID 等隐私配置（只放本机 ~/.hyacinthus/devices.conf）
+scripts/devices.conf
+**/devices.conf
+.hyacinthus/
+*.local.md
+*.local
 
 # 构建产物与缓存
 android-client/app/build/
@@ -21,6 +31,12 @@ harmony-client/oh_modules/
 harmony-client/local.properties
 harmony-client/build*.log
 *.hap
+*.ipa
+*.apk
+*.app/
+*.dSYM/
+sign*.log
+resign-*.log
 **/DerivedData/
 xcuserdata/
 *.xcuserstate
