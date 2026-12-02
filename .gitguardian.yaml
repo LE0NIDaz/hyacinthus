@@ -1,0 +1,6 @@
+version: 2
+secret:
+  # Android 调试签名使用 Google 公开的默认口令（debug.keystore: android/android），
+  # 不是真实凭据；发布密钥库与口令从未入库。仅忽略该脚本，避免误报。
+  ignored_paths:
+    - android-client/build-debug.ps1
