@@ -1,6 +1,9 @@
 version: 2
 secret:
-  # Android 调试签名使用 Google 公开的默认口令（debug.keystore: android/android），
-  # 不是真实凭据；发布密钥库与口令从未入库。仅忽略该脚本，避免误报。
+  # 以下命中均为误报，文件里没有任何真实口令：
+  # - build-debug.ps1：Google 公开的 Android 调试密钥库默认口令（android/android），发布密钥库从未入库
+  # - build-release.ps1 / README：只有 `-StorePass <参数>` 与占位符 `<密码>`，口令由使用者运行时传入
   ignored_paths:
     - android-client/build-debug.ps1
+    - android-client/build-release.ps1
+    - android-client/README.md
