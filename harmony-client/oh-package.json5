@@ -2,10 +2,10 @@
   "modelVersion": "5.0.0",
   "name": "hyacinthus",
   "version": "1.0.1",
-  "description": "雨课堂学生客户端（鸿蒙版）",
+  "description": "学生课堂客户端（鸿蒙版）",
   "main": "",
   "author": "ZYTEric",
-  "license": "",
+  "license": "Apache-2.0",
   "dependencies": {},
   "devDependencies": {
     "@ohos/hvigor-ohos-plugin": "5.0.0"

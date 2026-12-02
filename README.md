@@ -1,6 +1,6 @@
-# 风信子 · 雨课堂学生客户端
+# 风信子 · 多端学生课堂客户端
 
-一个面向学生的雨课堂（Yuketang）第三方客户端，Android、iOS/iPadOS、HarmonyOS 三端，纯本地直连官方接口、无中间服务器。
+一个面向学生的多端课堂辅助客户端，Android、iOS/iPadOS、HarmonyOS 三端，纯本地直连官方接口、无中间服务器。
 
 - Android：Java + 原生 Activity，`minSdk 26 / targetSdk 35`，包名 `io.github.rainstudent`
 - iOS/iPadOS：SwiftUI，最低 iOS 17.6，Bundle ID `com.hyacinthus.rainclassroom`
@@ -43,9 +43,9 @@ harmony-client/   HarmonyOS ArkTS 工程（DevEco Studio / hvigor）
 
 ```powershell
 cd android-client
-.\build-debug.ps1 -Sdk 'd:\Yuketang-Tools\toolchain\AndroidSdk'
+.\build-debug.ps1 -Sdk '<Android SDK 路径>'
 
-.\build-release.ps1 -Sdk 'd:\Yuketang-Tools\toolchain\AndroidSdk' `
+.\build-release.ps1 -Sdk '<Android SDK 路径>' `
   -Keystore '<你的>.jks' -StorePass '<密码>' -KeyAlias 'hyacinthus'
 ```
 
@@ -73,15 +73,15 @@ CI：推送到 `main` 后，`.github/workflows/ios.yml` 会在 macOS runner 上�
 需要 DevEco Studio 26.0+（自带 HarmonyOS SDK 与 hvigor）。
 
 ```powershell
-$env:DEVECO_SDK_HOME = 'D:\DevEco Studio\sdk'
+$env:DEVECO_SDK_HOME = '<DevEco Studio SDK 路径>'
 cd harmony-client
-& 'D:\DevEco Studio\tools\hvigor\bin\hvigorw.bat' assembleHap --no-daemon
+& '<DevEco Studio 安装目录>\tools\hvigor\bin\hvigorw.bat' assembleHap --no-daemon
 ```
 
 产物：`entry/build/default/outputs/default/entry-default-unsigned.hap`。
 
 签名：
-- 仅供本人在 Mate 80 Pro 与 MatePad 11.5 S 上测试：在 DevEco 中登录华为账号并勾选「自动生成签名文件」，Profile 会登记这两台设备，构建后 `hdc install -r entry-default-signed.hap`
+- 仅供个人测试设备使用：在 DevEco 中登录华为账号并勾选「自动生成签名文件」，Profile 会登记你的测试设备，构建后 `hdc install -r entry-default-signed.hap`
 - 不提供正式签名包分发；未登记设备需自行构建并用调试签名安装（同样需要登记设备）
 
 ## 安装
@@ -109,7 +109,7 @@ cd harmony-client
 
 - `lesson_info_v2` 对部分课堂返回 500，课件需等教师开始放映后由 WebSocket 下发
 - 位置签到的服务端字段由抓包反推，未在教师真实开启时完整验证
-- iOS 使用免费 Apple ID 自签，7 天需重签一次（功能本身已在 4 台 iPhone/iPad 真机验证正常）
+- iOS 使用免费 Apple ID 自签，7 天需重签一次（功能已在多台 iPhone / iPad 真机验证正常）
 - HarmonyOS 不发布构建产物，仅提供源码；本地测试用 DevEco 调试签名（仅限已登记设备）
 - 未实现手机号登录；无课表功能
 
@@ -119,4 +119,4 @@ cd harmony-client
 
 - 你可以自由使用、修改、分发，包括商业用途，但需保留版权与许可声明，修改过的文件需标注更改
 - 不提供任何担保，使用风险自负
-- 「雨课堂」「学堂在线」等名称与商标归其权利人所有；本项目为第三方非官方客户端，与其无任何关联
+- 相关平台名称与商标归其权利人所有；本项目为第三方非官方客户端，与其无任何关联

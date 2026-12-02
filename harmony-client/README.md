@@ -1,13 +1,13 @@
-# 风信子（雨课堂学生端 · HarmonyOS）
+# 风信子（学生课堂客户端 · HarmonyOS）
 
-ArkTS + ArkUI 的 HarmonyOS 客户端，功能与 Android 1.0.1 / iOS 版对齐。
+ArkTS + ArkUI 的 HarmonyOS 客户端，功能与 Android / iOS 版对齐。
 
 ## 环境
 
 - DevEco Studio 26.0（内置 HarmonyOS SDK API 26、hvigor 6.26.20、hdc）
 - 包名：`com.hyacinthus.hmos`（AGC 新控制台不允许包名含保留字 `harmony`）
 - 目标设备：HarmonyOS 5.0 及以上（工程 `compatibleSdkVersion` 为 `5.0.0(12)`）
-- 已在 Mate 80 Pro、MatePad 11.5 S（HarmonyOS 7.0.0.111）上验证编译与安装
+- 已在 HarmonyOS 7.0 真机上验证编译与安装
 
 ## 目录
 
@@ -26,9 +26,9 @@ entry/src/main/ets/
 ## 构建
 
 ```powershell
-$env:DEVECO_SDK_HOME = 'D:\DevEco Studio\sdk'
+$env:DEVECO_SDK_HOME = '<DevEco Studio SDK 路径>'
 cd harmony-client
-& 'D:\DevEco Studio\tools\hvigor\bin\hvigorw.bat' assembleHap --no-daemon
+& '<DevEco Studio 安装目录>\tools\hvigor\bin\hvigorw.bat' assembleHap --no-daemon
 ```
 
 产物：`entry/build/default/outputs/default/entry-default-unsigned.hap`
@@ -38,7 +38,7 @@ File → Project Structure → Signing Configs → 勾选 **Automatically genera
 之后运行：
 
 ```powershell
-$hdc = 'D:\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe'
+$hdc = '<DevEco Studio 安装目录>\sdk\default\openharmony\toolchains\hdc.exe'
 & $hdc install entry\build\default\outputs\default\entry-default-signed.hap
 ```
 
@@ -59,7 +59,7 @@ $hdc = 'D:\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe'
 
 ## 签名说明
 
-- 本工程不发布正式签名构建，仓库仅提供源码；仅在本人的 Mate 80 Pro 与 MatePad 11.5 S 上测试
-- 测试签名：DevEco 自动签名（调试证书 + Debug Profile），Profile 设备列表为上述两台，换机需连接设备后重新生成
+- 本工程不发布正式签名构建，仓库仅提供源码；仅在个人测试设备上验证
+- 测试签名：DevEco 自动签名（调试证书 + Debug Profile），Profile 设备列表为你的测试设备，换机需连接设备后重新生成
 - 正式签名包无法用 `hdc install` 侧载（not trusted app source），调试包仅用于已登记设备
 - 调试包 versionCode 为 1000002；重新构建并 `hdc install -r` 即可覆盖升级并保留应用数据
