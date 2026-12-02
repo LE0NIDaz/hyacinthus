@@ -1,6 +1,6 @@
 # 风信子 · 多端学生课堂客户端
 
-一个面向学生的多端课堂辅助客户端，Android、iOS/iPadOS、HarmonyOS 三端，纯本地直连官方接口、无中间服务器。
+一个面向学生的多端课堂辅助客户端，当前适配雨课堂（RainClassroom），Android、iOS/iPadOS、HarmonyOS 三端，纯本地直连官方接口、无中间服务器。
 
 - Android：Java + 原生 Activity，`minSdk 26 / targetSdk 35`，包名 `io.github.rainstudent`
 - iOS/iPadOS：SwiftUI，最低 iOS 17.6，Bundle ID `com.hyacinthus.rainclassroom`
