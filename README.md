@@ -31,9 +31,6 @@
 android-client/   Android 源码、构建脚本（javac + d8 + aapt2，无需 Gradle）
 ios-client/       iOS SwiftUI 工程（XcodeGen），含 Info.plist 配置
 harmony-client/   HarmonyOS ArkTS 工程（DevEco Studio / hvigor）
-notes/            交接文档、协议记录、实验与测试报告
-scripts/          逆向/抓包/探测脚本（Python、Node）
-artifacts/        已构建的 APK 与未签名 IPA（HarmonyOS 仅提供源码，不提供构建产物）
 .github/          GitHub Actions（iOS 未签名 IPA 构建）
 ```
 
@@ -89,19 +86,12 @@ cd harmony-client
 
 ## 安装
 
-最新构建见 [Releases](https://github.com/ZYTEric/hyacinthus/releases)：
+本仓库仅提供源码，不提供 APK / IPA / HAP 构建产物，请按上文自行构建：
 
-- Android：下载 `hyacinthus-1.0.1-release.apk` 直接安装（需允许安装未知来源），或使用仓库内 `artifacts/风信子-1.0.1-release.apk`。
-- iOS：下载 `Hyacinthus-1.0.1-unsigned.ipa`，用 [Sideloadly](https://sideloadly.io/) / AltStore 配合免费 Apple ID 自签；
+- Android：构建出 `hyacinthus-release.apk` 后自行签名安装（需允许安装未知来源）。
+- iOS：构建未签名 IPA 后，用 [Sideloadly](https://sideloadly.io/) / AltStore 配合免费 Apple ID 自签；
   免费签名 7 天有效、最多 3 个 App，到期重新签名即可，本地数据不会丢失。
-- HarmonyOS：不提供构建产物，仓库仅包含源码；请自行编译并用 DevEco 调试签名安装到已登记设备（当前仅 Mate 80 Pro 与 MatePad 11.5 S）。
-
-当前版本校验值（SHA-256）：
-
-```
-APK  E6419E7932F86A73573A1C503E939FCA4EA2F962FA783FA957354C7A0F55D428
-IPA  31803268BB850F05FE004FFB8BB15329815EE474E8230C6458CFD58FC668C530
-```
+- HarmonyOS：用 DevEco 调试签名安装到已在 Profile 中登记的测试设备。
 
 ## 协议与实现要点
 
@@ -113,7 +103,7 @@ IPA  31803268BB850F05FE004FFB8BB15329815EE474E8230C6458CFD58FC668C530
 - WebSocket：`wss://www.yuketang.cn/wsapp/`，`hello` / `xintiao`(30s) / `slidenav`
 - 必需 Cookie：`sessionid`、`sid`、`csrftoken`、`django_language`
 
-更完整的记录见 [`notes/HANDOVER-2026-11-22.md`](notes/HANDOVER-2026-11-22.md)。
+协议细节见下文，开发与调试记录仅保存在本地，不随仓库分发。
 
 ## 已知限制
 
