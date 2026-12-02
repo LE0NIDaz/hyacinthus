@@ -52,6 +52,9 @@ toolchain/
 .screenshots/
 *.pptx
 
+# 本地备份（含完整历史，可能含敏感信息，绝不提交）
+.backup/
+
 # 系统
 .DS_Store
 Thumbs.db
