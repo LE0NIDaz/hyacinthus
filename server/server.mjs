@@ -147,10 +147,31 @@ function sameToken(a, b) {
   return left.length === right.length && left.length > 0 && crypto.timingSafeEqual(left, right);
 }
 
+/** 一个账号可有多台设备，每台设备一个独立令牌。 */
+function tokensOf(user) {
+  const list = [];
+  if (user && user.clientToken) list.push(String(user.clientToken));
+  if (user && Array.isArray(user.clientTokens)) {
+    for (const token of user.clientTokens) {
+      if (token) list.push(String(token));
+    }
+  }
+  return [...new Set(list)];
+}
+
+function addToken(user, token) {
+  // 最多保留 6 台设备，超出后淘汰最早的令牌。
+  const list = [...tokensOf(user), token].slice(-6);
+  user.clientTokens = list;
+  user.clientToken = list[0];
+  return token;
+}
+
 function clientUser(req) {
   const token = String(req.headers['x-client-token'] || '');
   if (!token) return null;
-  return Object.values(store.users).find((u) => u.clientToken && sameToken(u.clientToken, token)) || null;
+  return Object.values(store.users)
+      .find((u) => tokensOf(u).some((known) => sameToken(known, token))) || null;
 }
 
 function userView(user) {
@@ -385,11 +406,15 @@ function upsertUser(body) {
   // 课堂池取并集：客户端可能拿着过期的课堂列表来同步（应用比课堂先打开、切换账号等），
   // 如果直接覆盖，会把服务端刚刷新出来的新课堂冲掉，fan-out 又只剩部分人。
   const merged = [...new Set([...(existing?.classroomIds || []).map(String), ...incoming])].slice(-60);
+  // 同一账号允许多台设备各自持有独立令牌：保留已有令牌列表，新设备由调用方追加。
+  const tokens = existing ? tokensOf(existing) : [];
+  if (tokens.length === 0) tokens.push(newClientToken());
   store.users[userId] = {
     userId,
     name: String(body.name || existing?.name || ''),
     classroomIds: merged,
-    clientToken: existing?.clientToken || newClientToken(),
+    clientToken: tokens[0],
+    clientTokens: tokens,
     cookieEnc: encrypt(cookie),
     updatedAt: Date.now(),
   };
@@ -792,27 +817,18 @@ const server = http.createServer(async (req, res) => {
       const existing = store.users[userId];
       const cookie = String(body.cookie || '').trim();
       try {
-        if (existing) {
-          // 已注册账号只能由持有原客户端令牌的设备更新，
-          // 否则知道别人 userId 就能改掉会话并拿到对方的云端令牌。
-          const token = String(req.headers['x-client-token'] || '');
-          if (!sameToken(existing.clientToken, token)) {
-            return json(res, 403, {code: 403, msg: '该账号已注册，更新会话需要原客户端令牌'});
-          }
-          // 令牌只证明「有权更新这条云端记录」，换新 Cookie 时仍要确认它属于该账号，
-          // 否则拿到令牌的人可以把会话换成自己的，云端代签就签到别人头上。
+        const headerToken = String(req.headers['x-client-token'] || '');
+        const knownDevice = existing
+            ? tokensOf(existing).some((known) => sameToken(known, headerToken))
+            : false;
+        // 同一账号允许多台设备：新设备只要 Cookie 归属核验通过，就追加一枚独立令牌。
+        let needOwnerCheck = !knownDevice;
+        if (knownDevice) {
+          // 已授权设备换 Cookie 时才额外核验，避免拿到令牌把会话换成别人。
           const storedCookie = tryDecrypt(existing.cookieEnc);
-          if (!storedCookie || !sameSession(storedCookie, cookie)) {
-            const owner = await verifyCookieOwner(userId, cookie);
-            if (owner === false) {
-              return json(res, 403, {code: 403, msg: '新 Cookie 与 userId 不匹配'});
-            }
-            if (owner === null) {
-              return json(res, 502, {code: 502, msg: '无法连接雨课堂校验账号，请稍后重试'});
-            }
-          }
-        } else {
-          // 首次注册必须证明这个 Cookie 确实属于该 userId。
+          needOwnerCheck = !storedCookie || !sameSession(storedCookie, cookie);
+        }
+        if (needOwnerCheck) {
           const owner = await verifyCookieOwner(userId, cookie);
           if (owner === false) {
             return json(res, 403, {code: 403, msg: 'Cookie 与 userId 不匹配，无法注册'});
@@ -822,11 +838,18 @@ const server = http.createServer(async (req, res) => {
           }
         }
         const user = upsertUser(body);
+        let token = headerToken;
+        if (existing && !knownDevice) {
+          // 新设备拿到自己的令牌，不影响其他已登录设备。
+          token = addToken(user, newClientToken());
+          saveStore();
+        }
+        if (!token) token = user.clientToken;
         return json(res, 200, {
           code: 0,
           msg: 'OK',
           user: userView(user),
-          clientToken: user.clientToken,
+          clientToken: token,
         });
       } catch (e) {
         // 内部错误只进日志，对外统一文案，避免把加密实现细节回给客户端。
@@ -863,14 +886,14 @@ const server = http.createServer(async (req, res) => {
       if (owner === null) {
         return json(res, 502, {code: 502, msg: '无法连接雨课堂校验账号，请稍后重试'});
       }
-      // 设备重装丢失令牌时的恢复路径：凭真实 Cookie 换新令牌，旧设备随之失效。
-      existing.clientToken = newClientToken();
+      // 设备重装丢失令牌时的恢复路径：追加一枚新令牌，不踢掉其他已登录设备。
+      const token = addToken(existing, newClientToken());
       store.resetAt[userId] = Date.now();
       console.log(`[reset] user=${userId} ip=${clientIp(req)} at=${new Date().toISOString()}`);
       existing.cookieEnc = encrypt(cookie);
       existing.updatedAt = Date.now();
       saveStore();
-      return json(res, 200, {code: 0, msg: 'OK', clientToken: existing.clientToken});
+      return json(res, 200, {code: 0, msg: 'OK', clientToken: token});
     }
 
     const isAdmin = authorized(req);
