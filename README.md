@@ -6,7 +6,7 @@
 - iOS/iPadOS：SwiftUI，最低 iOS 17.6，Bundle ID `com.hyacinthus.rainclassroom`
 - HarmonyOS：ArkTS + ArkUI，最低 HarmonyOS 5.0（API 12），Bundle ID `com.hyacinthus.hmos`
 
-> 本项目仅用于个人学习与技术研究。请不要用于代签、伪造考勤等违反校纪校规的行为。
+> 本项目仅用于个人学习与技术研究。请不要用于代签、伪造考勤等行为。
 
 ## 功能
 
@@ -24,7 +24,7 @@
 | 离线查看已缓存课件 | ✅ | ✅ | ✅ |
 | 多人扫码签到 / AI 辅助答题（可选自建云端） | ✅ | ✅ | ✅ |
 
-手机号登录未实现：官方登录页使用腾讯验证码，在普通 WebView 中白屏/被裁切，相关代码已从三端移除，仅保留扫码登录。
+手机号登录暂未实现，仅保留扫码登录。
 
 ## 目录结构
 
