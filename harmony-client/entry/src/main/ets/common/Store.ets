@@ -1,6 +1,7 @@
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { Account, Lesson, LessonEntry, Presentation } from './Models';
+import { SecureVault } from './SecureVault';
 
 const STORE_NAME: string = 'hyacinthus_store';
 const KEY_ACCOUNTS: string = 'accounts';
@@ -35,11 +36,24 @@ export class Store {
       return;
     }
     this.data = await preferences.getPreferences(context, STORE_NAME);
-    const raw = await this.data.get(KEY_ACCOUNTS, '[]');
+    const raw = await this.data.get(KEY_ACCOUNTS, '[]') as string;
+    let plain = raw;
+    if (SecureVault.isEncrypted(raw)) {
+      try {
+        plain = await SecureVault.decrypt(raw);
+      } catch (error) {
+        // 密钥失效（例如系统恢复）时宁可让用户重新登录，也不回退到明文
+        plain = '[]';
+      }
+    }
     try {
-      this.accounts = JSON.parse(raw as string) as Account[];
+      this.accounts = JSON.parse(plain) as Account[];
     } catch (error) {
       this.accounts = [];
+    }
+    if (this.accounts.length > 0 && !SecureVault.isEncrypted(raw)) {
+      // 旧版本明文：立即加密覆盖
+      await this.persist();
     }
     this.activeUid = await this.data.get(KEY_ACTIVE, '') as string;
   }
@@ -92,7 +106,7 @@ export class Store {
     if (this.data === null) {
       return;
     }
-    await this.data.put(KEY_ACCOUNTS, JSON.stringify(this.accounts));
+    await this.data.put(KEY_ACCOUNTS, await SecureVault.encrypt(JSON.stringify(this.accounts)));
     await this.data.put(KEY_ACTIVE, this.activeUid);
     await this.data.flush();
   }

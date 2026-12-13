@@ -14,6 +14,7 @@ struct Account: Codable, Identifiable, Equatable {
 struct Lesson: Identifiable, Equatable {
     var id: String
     var title: String
+    var classroomId: String = ""
 }
 
 struct Slide: Identifiable, Equatable, Codable {

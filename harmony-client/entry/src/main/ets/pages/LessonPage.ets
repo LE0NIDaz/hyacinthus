@@ -1,11 +1,13 @@
 import { router, promptAction } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { YktApi } from '../common/Api';
 import { CacheStore } from '../common/FileCache';
 import { PdfExporter } from '../common/PdfExport';
 import { LessonSocket } from '../common/Socket';
 import { Store } from '../common/Store';
+import { CloudClient, AiAnswer } from '../common/CloudClient';
 import { Account, AnswerResult, LessonEntry, Presentation, Problem, ProblemOption, Slide } from '../common/Models';
 
 interface LessonParams {
@@ -26,6 +28,10 @@ interface WsEvent {
   problem: Object;
   slideindex: number;
   slideid: string;
+  /** 新推送题目时，服务端把限时与起始时间放在事件根节点。 */
+  limit?: number;
+  Limit?: number;
+  dt?: number;
 }
 
 @Entry
@@ -40,6 +46,7 @@ struct LessonPage {
   @State problems: Problem[] = [];
   @State answers: Map<string, string> = new Map();
   @State submitting: string = '';
+  @State aiBusy: string = '';
   @State exporting: boolean = false;
   @State exportStatus: string = '';
   @State nowTs: number = Date.now();
@@ -195,9 +202,26 @@ struct LessonPage {
       }
       return;
     }
-    if (event.op === 'unlockproblem' || event.op === 'problem' || event.op === 'probleminfo') {
+    if (event.op === 'extendtime' || event.op === 'probleminfo') {
+      // 老师收题后手动延迟：更新截止时间，已存在的题卡继续可补答。
+      const node = event.problem !== undefined && event.problem !== null ? event.problem : event as Object;
+      const extended = YktApi.shared().parseProblem(node, '');
+      if (extended !== null) {
+        this.applyEventTiming(extended, event);
+        if (extended.limit <= 0) {
+          this.deadlines.delete(extended.id);
+          this.nowTs = Date.now();
+        } else {
+          this.mergeProblem(extended);
+        }
+      }
+      return;
+    }
+    if (event.op === 'unlockproblem' || event.op === 'problem') {
       const problem = YktApi.shared().parseProblem(event.problem, '');
       if (problem !== null) {
+        // 新推送题目的限时在事件根节点，题目对象里通常没有。
+        this.applyEventTiming(problem, event);
         this.mergeProblem(problem);
         promptAction.showToast({ message: '收到新题目' });
       }
@@ -205,6 +229,10 @@ struct LessonPage {
     }
     if (event.op === 'lessonfinished') {
       this.status = '课堂已结束';
+      const account = Store.shared().active();
+      if (account !== null) {
+        CloudClient.shared().reportLessonEnd(account.uid, this.lessonId);
+      }
       return;
     }
     if (event.op === 'showfinished' || event.op === 'presentationoff' || event.op === 'presentationstop') {
@@ -307,8 +335,25 @@ struct LessonPage {
     return text;
   }
 
+  /** 新题目/延时事件的限时与起始时间在事件根节点，题目对象里可能没有。 */
+  private applyEventTiming(problem: Problem, event: WsEvent): Problem {
+    if (problem.limit <= 0) {
+      if (event.limit !== undefined && event.limit !== null) {
+        problem.limit = Number(event.limit);
+      } else if (event.Limit !== undefined && event.Limit !== null) {
+        problem.limit = Number(event.Limit);
+      }
+    }
+    if (problem.dt <= 0 && event.dt !== undefined && event.dt !== null) {
+      problem.dt = Number(event.dt);
+    }
+    return problem;
+  }
+
   private mergeProblem(problem: Problem): void {
     this.registerDeadline(problem);
+    // 截止时间变化后立刻推动一次重绘，否则已打开的答题面板要等下次计时刷新才更新。
+    this.nowTs = Date.now();
     for (const existing of this.problems) {
       if (existing.id === problem.id) {
         return;
@@ -513,6 +558,97 @@ struct LessonPage {
     this.answers = next;
   }
 
+  private typeName(problem: Problem): string {
+    if (problem.type === 2) {
+      return '多选题';
+    }
+    if (problem.type === 3) {
+      return '投票';
+    }
+    if (problem.type >= 4) {
+      return '填空题';
+    }
+    return '单选题';
+  }
+
+  /** 用云端 AI 给出推荐答案并回填；结果仅供参考。 */
+  private async askAi(problem: Problem): Promise<void> {
+    const account = this.account();
+    if (account === null || this.entry === null) {
+      promptAction.showToast({ message: '请先进入课堂' });
+      return;
+    }
+    if (!await CloudClient.shared().consentAgreed(account.uid)
+      || !await CloudClient.shared().registered(account.uid)) {
+      promptAction.showToast({ message: '请先在设置开启云端共享' });
+      return;
+    }
+    if (this.aiBusy.length > 0) {
+      return;
+    }
+    this.aiBusy = problem.id;
+    try {
+      const options: string[] = [];
+      for (const option of problem.options) {
+        options.push(option.text);
+      }
+      // 题干是图片时把课件页一起发给 AI（搜题接口支持 image）。
+      let image = '';
+      if (problem.body.length === 0 && problem.cover.length > 0) {
+        try {
+          const buffer = await CacheStore.download(problem.cover);
+          image = 'data:image/jpeg;base64,' +
+            new util.Base64Helper().encodeToStringSync(new Uint8Array(buffer));
+        } catch (error) {
+          hilog.warn(0x0000, 'Hyacinthus', 'ai image failed: %{public}s', (error as Error).message);
+        }
+      }
+      const answer = await CloudClient.shared().aiAnswer(account.uid, problem.body, options,
+        this.typeName(problem), image, this.entry.lessonId);
+      this.applyAi(problem, answer);
+    } catch (error) {
+      promptAction.showToast({ message: (error as Error).message });
+    } finally {
+      this.aiBusy = '';
+    }
+  }
+
+  private applyAi(problem: Problem, answer: AiAnswer): void {
+    const choice = answer.choice.trim().toUpperCase();
+    if (problem.type >= 4) {
+      if (answer.text.length > 0) {
+        this.setText(problem, answer.text.trim());
+      }
+    } else {
+      const picks: string[] = [];
+      if (choice.length > 0) {
+        picks.push(choice);
+      }
+      if (problem.type === 2) {
+        for (const alt of answer.alternatives) {
+          const label = alt.trim().toUpperCase();
+          if (label.length > 0 && picks.indexOf(label) < 0) {
+            picks.push(label);
+          }
+        }
+      }
+      if (picks.length > 0) {
+        const next: Map<string, string> = new Map();
+        this.answers.forEach((value: string, key: string) => {
+          next.set(key, value);
+        });
+        next.set(problem.id, picks.join(','));
+        this.answers = next;
+      }
+    }
+    const message = answer.explain.length > 0 ? answer.explain : 'AI 没有返回解析。';
+    promptAction.showDialog({
+      title: 'AI 辅助 · 仅供参考',
+      message: message,
+      buttons: [{ text: '知道了', color: '#5B3FD9' }]
+    });
+  }
+
   @Builder
   ProblemCard(problem: Problem) {
     Column({ space: 8 }) {
@@ -558,14 +694,27 @@ struct LessonPage {
           })
         }, (option: ProblemOption) => option.label)
       }
-      Button(this.submitting === problem.id ? '提交中…' : '提交')
-        .height(36)
-        .fontSize(14)
-        .width('100%')
-        .enabled(this.submitting !== problem.id)
-        .onClick(() => {
-          this.submit(problem);
-        })
+      Row({ space: 8 }) {
+        Button(this.aiBusy === problem.id ? 'AI 作答中…' : 'AI辅助')
+          .height(36)
+          .fontSize(14)
+          .layoutWeight(1)
+          .backgroundColor('#EDE8FB')
+          .fontColor('#5B3FD9')
+          .enabled(this.aiBusy.length === 0 && this.submitting !== problem.id)
+          .onClick(() => {
+            this.askAi(problem);
+          })
+        Button(this.submitting === problem.id ? '提交中…' : '提交')
+          .height(36)
+          .fontSize(14)
+          .layoutWeight(1)
+          .enabled(this.submitting !== problem.id)
+          .onClick(() => {
+            this.submit(problem);
+          })
+      }
+      .width('100%')
     }
     .padding(14)
     .width('100%')

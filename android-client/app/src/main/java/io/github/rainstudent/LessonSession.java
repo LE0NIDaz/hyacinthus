@@ -119,7 +119,7 @@ final class LessonSession {
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         ensureSchema(prefs);
         String presId = indexPres(prefs, lessonId);
-        if (presId.isBlank()) return null;
+        if (presId.trim().isEmpty()) return null;
         return readPresentation(prefs, presId);
     }
 
@@ -161,7 +161,7 @@ final class LessonSession {
         ensureSchema(prefs);
         String presId = indexPres(prefs, lessonId);
         prefs.edit().remove(lessonKey(lessonId)).apply();
-        if (!presId.isBlank() && !referenced(prefs, presId)) {
+        if (!presId.trim().isEmpty() && !referenced(prefs, presId)) {
             prefs.edit().remove(presKey(presId)).apply();
         }
     }
@@ -176,7 +176,7 @@ final class LessonSession {
 
     private static String indexPres(SharedPreferences prefs, String lessonId) {
         String raw = prefs.getString(lessonKey(lessonId), "");
-        if (raw == null || raw.isBlank()) return "";
+        if (raw == null || raw.trim().isEmpty()) return "";
         try {
             JSONObject index = new JSONObject(raw);
             if (System.currentTimeMillis() - index.optLong("saved") > CACHE_TTL) {
@@ -191,9 +191,9 @@ final class LessonSession {
     }
 
     private static Presentation readPresentation(SharedPreferences prefs, String presentationId) {
-        if (presentationId == null || presentationId.isBlank()) return null;
+        if (presentationId == null || presentationId.trim().isEmpty()) return null;
         String raw = prefs.getString(presKey(presentationId), "");
-        if (raw == null || raw.isBlank()) return null;
+        if (raw == null || raw.trim().isEmpty()) return null;
         try {
             JSONObject root = new JSONObject(raw);
             if (System.currentTimeMillis() - root.optLong("saved") > CACHE_TTL) {
@@ -207,7 +207,7 @@ final class LessonSession {
                     JSONObject row = rows.optJSONObject(i);
                     if (row == null) continue;
                     String cover = row.optString("cover");
-                    if (!cover.isBlank()) {
+                    if (!cover.trim().isEmpty()) {
                         slides.add(new Slide(row.optString("id"), cover,
                                 problemFromJson(row.optJSONObject("problem"))));
                     }
@@ -239,7 +239,7 @@ final class LessonSession {
     private static Problem problemFromJson(JSONObject row) {
         if (row == null) return null;
         String id = row.optString("id", "");
-        if (id.isBlank()) return null;
+        if (id.trim().isEmpty()) return null;
         JSONArray rows = row.optJSONArray("options");
         List<Option> options = new ArrayList<>();
         if (rows != null) {
@@ -274,7 +274,7 @@ final class LessonSession {
             try {
                 JSONObject index = new JSONObject((String) item.getValue());
                 String presId = index.optString("pres");
-                if (presId.isBlank()) continue;
+                if (presId.trim().isEmpty()) continue;
                 long saved = index.optLong("saved");
                 presSaved.merge(presId, saved, Math::max);
             } catch (JSONException ignored) {

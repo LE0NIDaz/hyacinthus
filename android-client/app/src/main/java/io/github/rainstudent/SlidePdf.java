@@ -98,8 +98,15 @@ final class SlidePdf {
     private static void copy(File from, File to) throws IOException {
         try (InputStream input = new java.io.FileInputStream(from);
              OutputStream output = new FileOutputStream(to)) {
-            input.transferTo(output);
+            pump(input, output);
         }
+    }
+
+    /** InputStream.transferTo 是 API 33 才有的方法，Android 12 上会抛 NoSuchMethodError。 */
+    private static void pump(InputStream input, OutputStream output) throws IOException {
+        byte[] buffer = new byte[8192];
+        int count;
+        while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
     }
 
     /** Drop cached slides when they grow too large or are older than a day. */
@@ -112,11 +119,17 @@ final class SlidePdf {
         for (File file : files) total += file.length();
         java.util.Arrays.sort(files, (left, right) ->
                 Long.compare(left.lastModified(), right.lastModified()));
+        // 剩余数量必须随删除递减；原来固定用 files.length 判断，导致超过 300 张时连未过期的一起删光。
+        int remaining = files.length;
         for (File file : files) {
             boolean expired = now - file.lastModified() > CACHE_TTL;
-            if (!expired && files.length <= 300 && total <= 200L * 1024 * 1024) break;
-            total -= file.length();
-            file.delete();
+            boolean overCap = remaining > 300 || total > 200L * 1024 * 1024;
+            if (!expired && !overCap) break;
+            long size = file.length();
+            if (file.delete()) {
+                remaining--;
+                total -= size;
+            }
         }
     }
 
@@ -127,7 +140,7 @@ final class SlidePdf {
         connection.setReadTimeout(15000);
         connection.setRequestProperty("Accept", "image/*");
         String cookie = CookieManager.getInstance().getCookie(uri.toString());
-        if (cookie != null && !cookie.isBlank()) connection.setRequestProperty("Cookie", cookie);
+        if (cookie != null && !cookie.trim().isEmpty()) connection.setRequestProperty("Cookie", cookie);
         try {
             int status = connection.getResponseCode();
             if (status != 200) throw new IOException("课件图片返回 HTTP " + status);
@@ -192,7 +205,7 @@ final class SlidePdf {
             try (InputStream input = new java.io.FileInputStream(temporary);
                  OutputStream output = context.getContentResolver().openOutputStream(target, "wt")) {
                 if (output == null) throw new IOException("无法写入所选文件");
-                input.transferTo(output);
+                pump(input, output);
             }
         } finally {
             temporary.delete();

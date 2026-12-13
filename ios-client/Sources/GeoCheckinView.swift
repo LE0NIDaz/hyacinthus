@@ -61,7 +61,7 @@ struct GeoCheckinView: View {
                 .padding(20)
             }
             .background(Theme.background)
-            .navigationTitle("位置签到")
+            .navigationTitle("位置签到（实验性）")
             .navigationBarTitleDisplayMode(.inline)
             .task { await start() }
         }

@@ -12,6 +12,7 @@ export interface Account {
 export interface Lesson {
   id: string;
   title: string;
+  classroomId?: string;
 }
 
 export interface ProblemOption {
@@ -114,6 +115,8 @@ export interface LessonRow {
   courseName: string;
   className: string;
   classroomName: string;
+  classroomId?: string;
+  classroom_id?: string;
 }
 
 export interface LessonListData {
@@ -198,9 +201,33 @@ export interface QrData {
   token: string;
   qrImage: string;
   qr_image: string;
+  /** 登录成功后服务端可能直接在 data 里返回账号信息。 */
+  user_id?: string;
+  id?: string;
+  name?: string;
+  nickname?: string;
 }
 
 export interface QrEnvelope {
   code: number;
   data: QrData;
+}
+
+/** 云端代签结果。 */
+export interface CloudCheckin {
+  ok: boolean;
+  lessonId: string;
+  classroomId: string;
+  at: number;
+}
+
+export interface QrVerifyData {
+  lessonId?: string;
+  lesson_id?: string;
+  ticket?: string;
+}
+
+export interface QrVerifyEnvelope {
+  code: number;
+  data?: QrVerifyData;
 }

@@ -4,6 +4,8 @@ struct SettingsView: View {
     @EnvironmentObject private var app: AppState
     @State private var showLogin = false
     @State private var showSwitch = false
+    @State private var showConsent = false
+    @State private var aiAuto = false
     @State private var alertMessage: String?
 
     var body: some View {
@@ -46,6 +48,41 @@ struct SettingsView: View {
                         }
                     }
 
+                    SectionTitle(text: "云端共享")
+                    Card {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(cloudStatus)
+                                .font(.system(size: 15, weight: .medium))
+                            Text("共享后，当前账号的雨课堂会话会加密保存在自建服务；"
+                                 + "同学扫到动态码时，云端会为同课堂成员自动签到，同时解锁 AI 辅助。"
+                                 + "可随时撤回，撤回后只保留本地功能。")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.onSurfaceVariant)
+                            HStack(spacing: 10) {
+                                Button("隐私说明") { showConsent = true }
+                                    .buttonStyle(FilledButtonStyle())
+                                    .disabled(app.active == nil)
+                                Button("撤回共享") { revokeCloud() }
+                                    .buttonStyle(TonalButtonStyle())
+                                    .disabled(app.active == nil)
+                            }
+                        }
+                    }
+
+                    SectionTitle(text: "AI 辅助")
+                    Card {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Toggle("自动答题", isOn: $aiAuto)
+                                .disabled(!cloudReady)
+                                .onChange(of: aiAuto) { _, value in setAiAuto(value) }
+                            Text("开启后，云端会在你未打开风信子时用本账号自动作答。"
+                                 + "需要云端 AI 权限（用动态码扫码入课后自动获得）。"
+                                 + "可能答错、提交过快或触发风控，请自行评估风险。")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.onSurfaceVariant)
+                        }
+                    }
+
                     SectionTitle(text: "存储")
                     Card {
                         VStack(alignment: .leading, spacing: 8) {
@@ -76,12 +113,21 @@ struct SettingsView: View {
 
                     SectionTitle(text: "关于")
                     Card {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("风信子 1.0.1（2）")
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("风信子 1.1.2（5）")
                                 .font(.system(size: 14, weight: .medium))
-                            Text("雨课堂学生端 · iOS/iPadOS")
+                            Text("GitHub 开源：ZYTEric/hyacinthus（AGPL-3.0）\n"
+                                 + "公开版不含自建服务、私密密钥与答题密钥。")
                                 .font(.system(size: 12))
                                 .foregroundStyle(Theme.onSurfaceVariant)
+                            Text("第三方组件：Apple 系统框架（AVFoundation 等）。\n"
+                                 + "图标：Rednotes Moonlight。\n"
+                                 + "雨课堂为学堂在线旗下产品，本项目与其无隶属关系。")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.onSurfaceVariant)
+                            Link("打开开源项目",
+                                 destination: URL(string: "https://github.com/ZYTEric/hyacinthus")!)
+                                .font(.system(size: 14, weight: .medium))
                         }
                     }
                 }
@@ -96,14 +142,9 @@ struct SettingsView: View {
                     alertMessage = "登录成功：\(account.display)"
                 }
             }
-            .confirmationDialog("切换账号", isPresented: $showSwitch, titleVisibility: .visible) {
-                ForEach(app.accounts) { account in
-                    Button(account.uid == app.activeUID ? "\(account.display)（当前）" : account.display) {
-                        app.activate(account.uid)
-                        alertMessage = "已切换到 \(account.display)"
-                    }
-                }
-                Button("取消", role: .cancel) {}
+            .sheet(isPresented: $showSwitch) {
+                AccountSwitchSheet()
+                    .environmentObject(app)
             }
             .alert("提示", isPresented: Binding(
                 get: { alertMessage != nil },
@@ -113,7 +154,91 @@ struct SettingsView: View {
             } message: {
                 Text(alertMessage ?? "")
             }
+            .alert("云端共享说明", isPresented: $showConsent) {
+                Button("同意共享") { agreeCloud() }
+                Button("仅本地", role: .cancel) { declineCloud() }
+            } message: {
+                Text("开启共享后：\n\n"
+                     + "• 当前账号的雨课堂会话会被加密保存在自建服务；\n"
+                     + "• 同学扫到动态码时，云端会为同课堂成员自动签到；\n"
+                     + "• 共享会话可解锁 AI 辅助答题；\n"
+                     + "• 每次登录或切换账号都会自动同步最新会话；\n"
+                     + "• 可随时撤回，撤回后只保留本地功能。\n\n"
+                     + "不同意也可以继续使用本机签到、课件和 PDF 导出。")
+            }
+            .onAppear { refreshAi() }
+            .onChange(of: app.activeUID) { _, _ in
+                refreshAi()
+                // 登录或切换账号后立刻补问一次云端共享：否则新账号永远不会进代签池。
+                if let account = app.active, !CloudClient.shared.consentDecided(account.uid) {
+                    showConsent = true
+                }
+            }
+            .task {
+                if let account = app.active,
+                   !CloudClient.shared.consentDecided(account.uid) {
+                    showConsent = true
+                }
+            }
         }
+    }
+
+    private var cloudStatus: String {
+        guard let account = app.active else { return "未登录" }
+        if CloudClient.shared.consentAgreed(account.uid) {
+            if CloudClient.shared.registered(account.uid) { return "已共享到云端" }
+            let error = CloudClient.shared.syncError(account.uid)
+            return error.isEmpty ? "已同意共享，等待同步…" : "同步失败：\(error)"
+        }
+        if CloudClient.shared.consentDecided(account.uid) { return "仅本地模式" }
+        return "尚未选择共享方式"
+    }
+
+    private var cloudReady: Bool {
+        guard let account = app.active else { return false }
+        return CloudClient.shared.consentAgreed(account.uid)
+            && CloudClient.shared.registered(account.uid)
+    }
+
+    private func agreeCloud() {
+        guard let account = app.active else { return }
+        CloudClient.shared.setConsent(account.uid, agree: true)
+        Task { await app.cloudSyncAll() }
+        alertMessage = "已开启云端共享"
+    }
+
+    private func declineCloud() {
+        guard let account = app.active else { return }
+        CloudClient.shared.setConsent(account.uid, agree: false)
+        alertMessage = "已选择仅本地模式"
+    }
+
+    private func revokeCloud() {
+        guard let account = app.active else { return }
+        Task {
+            try? await CloudClient.shared.setAutoAnswer(uid: account.uid, enabled: false)
+            await CloudClient.shared.revokeServer(uid: account.uid)
+            await MainActor.run {
+                CloudClient.shared.revoke(account.uid)
+                UserDefaults.standard.set(false, forKey: "aiAuto:\(account.uid)")
+                aiAuto = false
+                alertMessage = "已撤回云端共享"
+            }
+        }
+    }
+
+    private func refreshAi() {
+        guard let uid = app.active?.uid else {
+            aiAuto = false
+            return
+        }
+        aiAuto = UserDefaults.standard.bool(forKey: "aiAuto:\(uid)")
+    }
+
+    private func setAiAuto(_ enabled: Bool) {
+        guard let uid = app.active?.uid, cloudReady else { return }
+        UserDefaults.standard.set(enabled, forKey: "aiAuto:\(uid)")
+        Task { try? await CloudClient.shared.setAutoAnswer(uid: uid, enabled: enabled) }
     }
 
     private var accountDetail: String {
@@ -132,6 +257,49 @@ struct SettingsView: View {
             alertMessage = "已切换到 \(next.display)"
         } else {
             alertMessage = "已退出登录"
+        }
+    }
+}
+
+/// 账号切换面板：iPad 上不能再用 confirmationDialog（会被压成顶部一条细气泡）。
+struct AccountSwitchSheet: View {
+    @EnvironmentObject private var app: AppState
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(app.accounts) { account in
+                    Button {
+                        app.activate(account.uid)
+                        dismiss()
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(account.display)
+                                    .font(.system(size: 16, weight: .medium))
+                                    .foregroundStyle(Theme.onSurface)
+                                Text(account.uid)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(Theme.onSurfaceVariant)
+                            }
+                            Spacer()
+                            if account.uid == app.activeUID {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(Theme.primary)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("切换账号")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .presentationDetents([.medium, .large])
         }
     }
 }

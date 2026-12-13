@@ -5,6 +5,7 @@ import org.json.JSONObject;
 
 import android.util.Log;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -12,8 +13,10 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -25,6 +28,9 @@ import javax.net.ssl.SNIHostName;
 
 /** Minimal WebSocket client for wss://<host>/wsapp/ using only platform APIs. */
 final class YktSocket {
+    private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    private static final int MAX_FRAME = 4 * 1024 * 1024;
+
     interface Listener {
         void onOpen();
         void onEvent(JSONObject event);
@@ -41,8 +47,8 @@ final class YktSocket {
     private final Object writeLock = new Object();
 
     private volatile boolean closed;
-    private SSLSocket socket;
-    private OutputStream output;
+    private volatile SSLSocket socket;
+    private volatile OutputStream output;
     private ScheduledExecutorService heartbeat;
 
     YktSocket(String site, String lessonId, String userId, String lessonToken,
@@ -87,6 +93,8 @@ final class YktSocket {
             SSLSocket ssl = (SSLSocket) context.getSocketFactory().createSocket();
             SSLParameters parameters = ssl.getSSLParameters();
             parameters.setServerNames(java.util.List.of(new SNIHostName(host)));
+            // 裸 SSLSocket 默认只验证书链，不验证书是否签发给该主机名；必须显式开启 HTTPS 端点校验。
+            parameters.setEndpointIdentificationAlgorithm("HTTPS");
             ssl.setSSLParameters(parameters);
             ssl.connect(new InetSocketAddress(host, 443), 10000);
             ssl.startHandshake();
@@ -107,15 +115,21 @@ final class YktSocket {
                     .append("Origin: ").append(site).append("\r\n")
                     .append("Referer: ").append(site).append("/lesson/fullscreen/v3/\r\n")
                     .append("User-Agent: Android\r\n");
-            if (!cookie.isBlank()) request.append("Cookie: ").append(cookie).append("\r\n");
+            if (!cookie.trim().isEmpty()) request.append("Cookie: ").append(cookie).append("\r\n");
             request.append("\r\n");
             output.write(request.toString().getBytes(StandardCharsets.UTF_8));
             output.flush();
 
-            InputStream input = ssl.getInputStream();
-            String status = readHeaders(input);
-            if (status == null || !status.contains(" 101")) {
-                throw new IOException("WebSocket 握手失败：" + (status == null ? "无响应" : status.trim()));
+            InputStream input = new BufferedInputStream(ssl.getInputStream(), 32 * 1024);
+            String headers = readHeaders(input);
+            String statusLine = headers == null ? "" : headers.split("\r\n", 2)[0];
+            if (!statusLine.contains(" 101")) {
+                throw new IOException("WebSocket 握手失败：" + (statusLine.trim().isEmpty() ? "无响应" : statusLine.trim()));
+            }
+            String expectAccept = acceptFor(key);
+            String actualAccept = headerValue(headers, "sec-websocket-accept");
+            if (!actualAccept.equalsIgnoreCase(expectAccept)) {
+                throw new IOException("WebSocket 握手校验失败");
             }
 
             notifyOpen();
@@ -128,7 +142,6 @@ final class YktSocket {
                     .put("lessonid", lessonId)
                     .put("ver", 1);
             sendText(hello.toString());
-            Log.d("RainWs", "hello sent, tokenLen=" + lessonToken.length());
             startHeartbeat();
             readFrames(input);
         } catch (Exception e) {
@@ -169,9 +182,26 @@ final class YktSocket {
             if (matched == 4) break;
             if (buffer.size() > 16384) throw new IOException("握手响应过大");
         }
-        String text = buffer.toString(StandardCharsets.UTF_8.name());
-        int end = text.indexOf("\r\n");
-        return end > 0 ? text.substring(0, end) : null;
+        if (buffer.size() == 0) return null;
+        return buffer.toString(StandardCharsets.UTF_8.name());
+    }
+
+    /** RFC 6455：服务端必须回传 SHA-1(key + GUID) 的 Base64，否则可能被中间人替换连接。 */
+    private static String acceptFor(String key) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-1");
+        byte[] hashed = digest.digest((key + WS_GUID).getBytes(StandardCharsets.US_ASCII));
+        return Base64.getEncoder().encodeToString(hashed);
+    }
+
+    private static String headerValue(String headers, String name) {
+        if (headers == null) return "";
+        String prefix = name.toLowerCase(Locale.ROOT) + ":";
+        for (String line : headers.split("\r\n")) {
+            String lower = line.toLowerCase(Locale.ROOT);
+            if (!lower.startsWith(prefix)) continue;
+            return line.substring(prefix.length()).trim();
+        }
+        return "";
     }
 
     private void readFrames(InputStream input) throws IOException {
@@ -192,7 +222,8 @@ final class YktSocket {
                 length = 0;
                 for (int i = 0; i < 8; i++) length = (length << 8) | readByte(input);
             }
-            if (length > 4 * 1024 * 1024) throw new IOException("WS 帧过大");
+            // 64 位长度最高位为 1 时 long 会变成负数，必须同时拦下，避免 NegativeArraySizeException。
+            if (length < 0 || length > MAX_FRAME) throw new IOException("WS 帧过大");
             byte[] mask = null;
             if (masked) {
                 mask = new byte[4];
@@ -214,7 +245,9 @@ final class YktSocket {
                 fragmentOpcode = opcode;
                 fragmented.write(payload);
             } else if (opcode == 0x0) {
+                if (fragmentOpcode == -1) continue;
                 fragmented.write(payload);
+                if (fragmented.size() > MAX_FRAME) throw new IOException("WS 分片过大");
             } else {
                 continue;
             }
@@ -227,7 +260,6 @@ final class YktSocket {
     }
 
     private void dispatch(String text) {
-        Log.d("RainWs", "frame " + (text.length() > 180 ? text.substring(0, 180) : text));
         try {
             listener.onEvent(new JSONObject(text));
         } catch (JSONException ignored) {

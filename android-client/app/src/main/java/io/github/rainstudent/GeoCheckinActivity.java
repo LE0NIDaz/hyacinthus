@@ -63,7 +63,7 @@ public final class GeoCheckinActivity extends Activity {
         root.setBackgroundColor(ui.background);
 
         TextView title = new TextView(this);
-        title.setText("位置签到");
+        title.setText("位置签到（实验性）");
         title.setTextSize(20);
         title.setTextColor(ui.onSurface);
         root.addView(title);
@@ -169,7 +169,7 @@ public final class GeoCheckinActivity extends Activity {
                             "位置 %.6f, %.6f\n距中心 %.0f 米", lat, lng, distance));
                 } else {
                     String message = GeoCheckin.describe(submit.body());
-                    finishWith(message.isBlank() ? "签到失败（HTTP " + submit.status() + "）" : message);
+                    finishWith(message.trim().isEmpty() ? "签到失败（HTTP " + submit.status() + "）" : message);
                 }
                 if (preview.body().optInt("code", -1) != 0) {
                     // Server-side preview was unavailable; the local distance check above was used.

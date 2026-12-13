@@ -80,13 +80,9 @@ final class Ui {
                 0xff76777c, 0xfff1f0f6, false);
     }
 
-    /** Apply a light or dark platform theme so dialogs match the system mode. */
+    /** Material 3 Expressive：动态取色 + 大圆角 + 主题化对话框。 */
     static void applyTheme(android.app.Activity activity) {
-        boolean dark = (activity.getResources().getConfiguration().uiMode
-                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
-                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
-        activity.setTheme(dark ? android.R.style.Theme_Material_NoActionBar
-                : android.R.style.Theme_Material_Light_NoActionBar);
+        activity.setTheme(R.style.Theme_Hyacinthus);
     }
 
     GradientDrawable rounded(int color, int radiusDp, Context context) {
@@ -104,14 +100,14 @@ final class Ui {
 
     Button filled(Context context, String text, Runnable action) {
         Button button = base(context, text, onPrimary);
-        button.setBackground(rounded(primary, 20, context));
+        button.setBackground(rounded(primary, 24, context));
         button.setOnClickListener(view -> action.run());
         return button;
     }
 
     Button tonal(Context context, String text, Runnable action) {
         Button button = base(context, text, onPrimaryContainer);
-        button.setBackground(rounded(primaryContainer, 20, context));
+        button.setBackground(rounded(primaryContainer, 24, context));
         button.setOnClickListener(view -> action.run());
         return button;
     }

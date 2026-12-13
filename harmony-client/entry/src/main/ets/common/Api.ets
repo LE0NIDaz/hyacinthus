@@ -3,7 +3,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   Account, AnswerResult, CheckinEnvelope, GeoResponse, GeoState, Lesson, LessonEntry, LessonListEnvelope,
   LessonRow, LoginResult, Presentation, PresentationData, PresentationEnvelope, Problem, ProblemNode,
-  ProblemOption, ProfileInfo, QrEnvelope, QrInfo, Slide, SlideRow, UserEnvelope
+  ProblemOption, ProfileInfo, QrEnvelope, QrInfo, QrVerifyEnvelope, Slide, SlideRow, UserEnvelope
 } from './Models';
 
 const SITE: string = 'https://www.yuketang.cn';
@@ -11,6 +11,13 @@ const UA: string = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
   '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 class ApiError extends Error {
+  constructor(message: string) {
+    super(message);
+  }
+}
+
+/** 雨课堂要求扫描动态二维码。 */
+export class DynamicQrError extends Error {
   constructor(message: string) {
     super(message);
   }
@@ -51,7 +58,8 @@ export class YktApi {
   }
 
   private async send(path: string, method: http.RequestMethod, cookie: string, bearer: string,
-    body: string, referer: string, uid: string = '', app: boolean = false): Promise<http.HttpResponse> {
+    body: string, referer: string, uid: string = '', app: boolean = false,
+    appFlow: boolean = false): Promise<http.HttpResponse> {
     const client = http.createHttp();
     const header: Record<string, string> = {
       'Accept': 'application/json',
@@ -89,6 +97,9 @@ export class YktApi {
     }
     if (method === http.RequestMethod.POST) {
       header['Content-Type'] = 'application/json';
+    }
+    if (appFlow) {
+      header['X-App-Flow'] = 'v3';
     }
     const options: http.HttpRequestOptions = {
       method: method,
@@ -196,8 +207,6 @@ export class YktApi {
   async activeLessons(cookie: string): Promise<Lesson[]> {
     const response = await this.send('/api/v3/classroom/on-lesson', http.RequestMethod.GET, cookie, '', '', '', '', true);
     const text = this.text(response);
-    hilog.info(0x0000, 'Hyacinthus', 'on-lesson http=%{public}d body=%{public}s',
-      response.responseCode, text.length > 200 ? text.substring(0, 200) : text);
     const env = JSON.parse(text) as LessonListEnvelope;
     if (env.code !== 0) {
       throw new ApiError('无法加载课堂，请检查登录状态（' + env.code + '）');
@@ -223,7 +232,13 @@ export class YktApi {
       if (title === undefined || title.length === 0) {
         title = '课堂 ' + id;
       }
-      const lesson: Lesson = { id: id, title: title };
+      let classroomId = '';
+      if (row.classroomId !== undefined && row.classroomId.length > 0) {
+        classroomId = row.classroomId;
+      } else if (row.classroom_id !== undefined && row.classroom_id.length > 0) {
+        classroomId = row.classroom_id;
+      }
+      const lesson: Lesson = { id: id, title: title, classroomId: classroomId };
       lessons.push(lesson);
     }
     return lessons;
@@ -234,11 +249,12 @@ export class YktApi {
     const response = await this.send('/api/v3/lesson/checkin', http.RequestMethod.POST,
       account.cookie, '', body, SITE + '/lesson/fullscreen/v3/', account.uid, true);
     const text = this.text(response);
-    hilog.info(0x0000, 'Hyacinthus', 'checkin http=%{public}d cookieKeys=%{public}s body=%{public}s',
-      response.responseCode, this.cookieKeys(account.cookie),
-      text.length > 300 ? text.substring(0, 300) : text);
+    // 签到响应里有 lessonToken / set-auth，禁止把原文写进日志。
     const env = JSON.parse(text) as CheckinEnvelope;
     if (env.code !== 0) {
+      if (env.code === 50070) {
+        throw new DynamicQrError('需要扫描动态二维码');
+      }
       throw new ApiError(this.checkinMessage(env.code));
     }
     let token = '';
@@ -258,8 +274,49 @@ export class YktApi {
     return entry;
   }
 
-  async refreshTokens(entry: LessonEntry, account: Account): Promise<void> {
-    const body = JSON.stringify({ lessonId: entry.lessonId, source: 21, joinIfNotIn: true });
+  /** 扫码后本机立即用 ticket 完成签到。 */
+  async joinByDynamicQr(qrContent: string, account: Account): Promise<LessonEntry> {
+    const verifyBody = JSON.stringify({ qrContent: qrContent, qrTime: Date.now() });
+    const verifyResponse = await this.send('/api/v3/app/qr-code/verify', http.RequestMethod.POST,
+      account.cookie, '', verifyBody, SITE + '/', account.uid, true, true);
+    const verifyEnv = JSON.parse(this.text(verifyResponse)) as QrVerifyEnvelope;
+    if (verifyEnv.code !== 0 || verifyEnv.data === undefined) {
+      throw new ApiError('动态码校验失败（' + verifyEnv.code + '）');
+    }
+    let lessonId = '';
+    if (verifyEnv.data.lessonId !== undefined && verifyEnv.data.lessonId.length > 0) {
+      lessonId = verifyEnv.data.lessonId;
+    } else if (verifyEnv.data.lesson_id !== undefined) {
+      lessonId = verifyEnv.data.lesson_id;
+    }
+    let ticket = '';
+    if (verifyEnv.data.ticket !== undefined) {
+      ticket = verifyEnv.data.ticket;
+    }
+    if (!/^[0-9]{1,24}$/.test(lessonId) || ticket.length === 0) {
+      throw new ApiError('动态码响应不完整');
+    }
+    const body = JSON.stringify({
+      source: 21, lessonId: lessonId, joinIfNotIn: true, ticket: ticket
+    });
+    const response = await this.send('/api/v3/lesson/checkin', http.RequestMethod.POST,
+      account.cookie, '', body, SITE + '/lesson/fullscreen/v3/', account.uid, true, true);
+    const env = JSON.parse(this.text(response)) as CheckinEnvelope;
+    if (env.code !== 0) {
+      throw new ApiError('签到未通过（' + env.code + '）');
+    }
+    let token = '';
+    if (env.data !== undefined && env.data !== null) {
+      token = env.data.lessonToken !== undefined ? env.data.lessonToken : env.data.lesson_token;
+    }
+    const entry: LessonEntry = {
+      lessonId: lessonId, lessonToken: token, bearer: this.headerValue(response, 'set-auth'),
+      activePresentationId: '', presentation: null
+    };
+    return entry;
+  }
+
+  async refreshTokens(entry: LessonEntry, account: Account): Promise<void> {    const body = JSON.stringify({ lessonId: entry.lessonId, source: 21, joinIfNotIn: true });
     const response = await this.send('/api/v3/lesson/checkin', http.RequestMethod.POST,
       account.cookie, '', body, SITE + '/lesson/fullscreen/v3/', account.uid, true);
     const env = JSON.parse(this.text(response)) as CheckinEnvelope;
@@ -286,8 +343,6 @@ export class YktApi {
       http.RequestMethod.GET, account.cookie, entry.bearer, '',
       SITE + '/lesson/fullscreen/v3/' + entry.lessonId, account.uid, true);
     const text = this.text(response);
-    hilog.info(0x0000, 'Hyacinthus', 'presentation id=%{public}s http=%{public}d body=%{public}s',
-      presentationId, response.responseCode, text.length > 300 ? text.substring(0, 300) : text);
     const env = JSON.parse(text) as PresentationEnvelope;
     if (env.code === 50000 || response.responseCode === 401) {
       throw new ApiError('课堂令牌已失效');
@@ -352,8 +407,6 @@ export class YktApi {
       http.RequestMethod.GET, account.cookie, entry.bearer, '',
       SITE + '/lesson/fullscreen/v3/' + lessonId, account.uid, false);
     const text = this.text(response);
-    hilog.info(0x0000, 'Hyacinthus', 'lesson_info http=%{public}d body=%{public}s',
-      response.responseCode, text.length > 300 ? text.substring(0, 300) : text);
     try {
       const root = JSON.parse(text) as Record<string, Object>;
       const data = root['data'];
@@ -572,10 +625,33 @@ export class YktApi {
       if (cookie.length === 0) {
         throw new ApiError('登录未返回会话 Cookie，请重新扫码');
       }
-      const profile = await this.profile(cookie);
-      const result: LoginResult = {
-        cookie: cookie, uid: profile.uid, name: profile.name, school: profile.school
-      };
+      // 登录响应本身可能已带 user_id；资料接口只是补充信息，失败不应让整次登录作废。
+      let uid = '';
+      let name = '';
+      let school = '';
+      if (env.data !== undefined && env.data !== null) {
+        const rawId = env.data.user_id !== undefined ? env.data.user_id : env.data.id;
+        if (rawId !== undefined && rawId !== null) {
+          uid = rawId.toString();
+        }
+        const rawName = env.data.name !== undefined ? env.data.name : env.data.nickname;
+        if (rawName !== undefined && rawName !== null) {
+          name = rawName.toString();
+        }
+      }
+      try {
+        const profile = await this.profile(cookie);
+        uid = profile.uid;
+        name = profile.name;
+        school = profile.school;
+        hilog.info(0x0000, 'Hyacinthus', 'login profile uid=%{public}s', profile.uid);
+      } catch (error) {
+        hilog.warn(0x0000, 'Hyacinthus', 'login profile failed: %{public}s', (error as Error).message);
+        if (!/^[0-9]{1,24}$/.test(uid)) {
+          throw new ApiError('登录成功但无法确认账号，请重新扫码');
+        }
+      }
+      const result: LoginResult = { cookie: cookie, uid: uid, name: name, school: school };
       return result;
     }
     if (env.code === 50400) {

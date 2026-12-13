@@ -10,6 +10,9 @@ Huawei.txt
 *.provisionprofile
 *.mobileprovision
 local.properties
+android-client/keystore.properties
+# 私密构建专用资源（含备用服务器地址，不随开源仓库分发）
+android-client/app/src/full/
 # 设备 UDID / Team ID 等隐私配置（只放本机 ~/.hyacinthus/devices.conf）
 scripts/devices.conf
 **/devices.conf
@@ -24,6 +27,7 @@ ios-client/build/
 ios-client/signed/
 harmony-client/build/
 harmony-client/.hvigor/
+.hvigor/
 harmony-client/.idea/
 harmony-client/.sign/
 harmony-client/entry/build/
@@ -56,9 +60,14 @@ toolchain/
 notes/
 scripts/
 artifacts/
+初步探索/
 
 # 本地备份（含完整历史，可能含敏感信息，绝不提交）
 .backup/
+
+# 动态码 fan-out 服务本地数据与密钥
+server/data/
+server/.env
 
 # 系统
 .DS_Store

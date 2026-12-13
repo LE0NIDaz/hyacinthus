@@ -1,8 +1,11 @@
 import SwiftUI
+import UIKit
 
 struct ProblemsSheet: View {
     let problems: [Problem]
     let deadlines: [String: Date]
+    /// 老师已收题/结束的题目，仍然可以补答。
+    let closed: Set<String>
     let entry: LessonEntry
     let account: Account
 
@@ -11,6 +14,8 @@ struct ProblemsSheet: View {
     @State private var texts: [String: String] = [:]
     @State private var results: [String: String] = [:]
     @State private var submitting: String?
+    @State private var aiBusy: String?
+    @State private var aiMessage: String?
 
     var body: some View {
         NavigationStack {
@@ -30,6 +35,14 @@ struct ProblemsSheet: View {
             .background(Theme.background)
             .navigationTitle("待答题目")
             .navigationBarTitleDisplayMode(.inline)
+            .alert("AI 辅助 · 仅供参考", isPresented: Binding(
+                get: { aiMessage != nil },
+                set: { if !$0 { aiMessage = nil } }
+            )) {
+                Button("知道了", role: .cancel) {}
+            } message: {
+                Text(aiMessage ?? "")
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") { dismiss() }
@@ -83,6 +96,12 @@ struct ProblemsSheet: View {
                 }
 
                 HStack {
+                    Button(aiBusy == problem.id ? "AI 作答中…" : "AI辅助") {
+                        askAi(problem)
+                    }
+                    .buttonStyle(TonalButtonStyle())
+                    .disabled(aiBusy != nil || submitting != nil)
+
                     Button(submitting == problem.id ? "提交中…" : "提交") {
                         submit(problem)
                     }
@@ -101,7 +120,11 @@ struct ProblemsSheet: View {
 
     @ViewBuilder
     private func countdown(_ problem: Problem) -> some View {
-        if let deadline = deadlines[problem.id] {
+        if closed.contains(problem.id) {
+            Text("已收题 · 可补答")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color.red)
+        } else if let deadline = deadlines[problem.id] {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let remain = Int(deadline.timeIntervalSince(context.date).rounded())
                 Text(remain >= 0 ? "剩余 \(remain)s" : "已超时 · 可补答")
@@ -109,7 +132,7 @@ struct ProblemsSheet: View {
                     .foregroundStyle(remain >= 0 ? Color.orange : Color.red)
             }
         } else {
-            Text("等待收题")
+            Text("等待发布")
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.onSurfaceVariant)
         }
@@ -152,6 +175,61 @@ struct ProblemsSheet: View {
             get: { texts[id] ?? "" },
             set: { texts[id] = $0 }
         )
+    }
+
+    /// 用云端 AI 给出推荐答案并回填；结果仅供参考。
+    private func askAi(_ problem: Problem) {
+        guard CloudClient.shared.consentAgreed(account.uid),
+              CloudClient.shared.registered(account.uid) else {
+            results[problem.id] = "请先在设置开启云端共享"
+            return
+        }
+        aiBusy = problem.id
+        Task {
+            do {
+                // 题干是图片时把课件页一起发给 AI。
+                var image = ""
+                if problem.body.isEmpty, !problem.cover.isEmpty,
+                   let picture = try? await SlideCache.shared.image(for: problem.cover),
+                   let data = picture.jpegData(compressionQuality: 0.8) {
+                    image = "data:image/jpeg;base64," + data.base64EncodedString()
+                }
+                let answer = try await CloudClient.shared.aiAnswer(
+                    uid: account.uid,
+                    question: problem.body,
+                    options: problem.options.map { $0.text },
+                    type: problem.typeLabel,
+                    imageBase64: image,
+                    lessonId: entry.lessonId)
+                await MainActor.run {
+                    aiBusy = nil
+                    apply(answer, to: problem)
+                }
+            } catch {
+                await MainActor.run {
+                    aiBusy = nil
+                    results[problem.id] = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func apply(_ answer: AiAnswer, to problem: Problem) {
+        let choice = answer.choice.trimmingCharacters(in: .whitespaces).uppercased()
+        if problem.type >= 4 {
+            if !answer.text.isEmpty { texts[problem.id] = answer.text.trimmingCharacters(in: .whitespaces) }
+        } else {
+            var picked: Set<String> = []
+            if !choice.isEmpty { picked.insert(choice) }
+            if problem.type == 2 {
+                for alt in answer.alternatives {
+                    let label = alt.trimmingCharacters(in: .whitespaces).uppercased()
+                    if !label.isEmpty { picked.insert(label) }
+                }
+            }
+            selections[problem.id] = picked
+        }
+        aiMessage = answer.explain.isEmpty ? "AI 没有返回解析。" : answer.explain
     }
 
     private func submit(_ problem: Problem) {

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- 默认只允许 HTTPS；私密构建可在 flavour 覆盖中单独放行备用地址 -->
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

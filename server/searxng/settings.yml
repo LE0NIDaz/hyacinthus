@@ -1,0 +1,36 @@
+# 自建 SearXNG：只给 AI Gateway 用，只暴露 JSON API。
+# 启动：cd server/searxng && docker compose up -d
+# 校验：curl "http://127.0.0.1:8888/search?q=测试&format=json"
+use_default_settings: true
+
+general:
+  instance_name: "ykt-search"
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  formats:
+    - html
+    - json
+
+server:
+  bind_address: "0.0.0.0"
+  port: 8080
+  limiter: false
+  public_instance: false
+  image_proxy: false
+  # 生产环境用环境变量 SEARXNG_SECRET 覆盖，不要把这个默认值带到公网
+  secret_key: "change-me"
+
+ui:
+  static_use_hash: true
+
+engines:
+  - name: bing
+    disabled: false
+  - name: duckduckgo
+    disabled: false
+  - name: baidu
+    disabled: false
+  - name: wikipedia
+    disabled: true

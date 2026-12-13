@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -23,13 +24,24 @@ import java.util.Locale;
 import java.util.Map;
 
 final class RainClassroom {
-    record Lesson(String id, String title) {}
+    record Lesson(String id, String title, String classroomId) {
+        Lesson(String id, String title) { this(id, title, ""); }
+    }
     record AnswerResult(int code, String message) {}
     private record Response(int status, String body, Map<String, List<String>> headers) {}
 
     /** Raised when the short-lived lesson token is missing or expired. */
     static final class AuthException extends IOException {
         AuthException(String message) { super(message); }
+    }
+
+    /** 雨课堂要求扫描动态二维码；交给云端 fan-out 或扫码共享处理。 */
+    static final class DynamicQrException extends IOException {
+        final String lessonId;
+        DynamicQrException(String lessonId, String message) {
+            super(message);
+            this.lessonId = lessonId;
+        }
     }
 
     private static final String CHROME_UA =
@@ -41,6 +53,14 @@ final class RainClassroom {
     static List<Lesson> activeLessons(Context context, String site) throws IOException {
         String cookie = appCookie(context);
         return parseActiveLessons(request(site, "/api/v3/classroom/on-lesson", null, null, cookie).body());
+    }
+
+    /** 读取指定账号的进行中课堂，用于多账号课堂池同步。 */
+    static List<Lesson> activeLessons(Context context, String site, YktLogin.Session session)
+            throws IOException {
+        if (session == null) return activeLessons(context, site);
+        return parseActiveLessons(request(site, "/api/v3/classroom/on-lesson", null,
+                session.userId(), session.cookie()).body());
     }
 
     /** Check in, then load the lesson token pair and the current courseware list if available. */
@@ -98,8 +118,8 @@ final class RainClassroom {
         int code = result.optInt("code", -1);
         Log.d("RainCheck", "checkin code=" + code);
         if (code != 0) {
+            if (code == 50070) throw new DynamicQrException(lessonId, "雨课堂要求扫描动态二维码");
             throw new IOException(switch (code) {
-                case 50070 -> "雨课堂要求扫描动态二维码，请按教师要求扫码签到";
                 case 50004 -> "课堂已结束";
                 case 401, 403, 50000 -> "签到未获授权，请在官方课堂页检查登录和签到要求（" + code + "）";
                 default -> "雨课堂未接受签到（" + code + "），请在官方课堂页查看要求";
@@ -107,9 +127,64 @@ final class RainClassroom {
         }
         JSONObject data = result.optJSONObject("data");
         String lessonToken = data == null ? "" : data.optString("lessonToken", data.optString("lesson_token"));
-        if (!lessonToken.isBlank()) entry.lessonToken = lessonToken;
+        if (!lessonToken.trim().isEmpty()) entry.lessonToken = lessonToken;
         String bearer = header(response.headers(), "set-auth");
-        if (!bearer.isBlank()) entry.bearerToken = bearer;
+        if (!bearer.trim().isEmpty()) entry.bearerToken = bearer;
+    }
+
+    /**
+     * 扫码后本机立即用 ticket 完成签到，返回可用于进入课堂的会话。
+     * 云端 fan-out 由调用方并行触发。
+     */
+    static LessonSession.Entry joinByDynamicQr(Context context, String site, String qrContent)
+            throws IOException {
+        YktLogin.Session session = YktLogin.load(context);
+        if (session == null) throw new IOException("请先登录雨课堂");
+        String uid = session.userId();
+        String cookie = session.cookie();
+        try {
+            JSONObject verifyBody = new JSONObject()
+                    .put("qrContent", qrContent)
+                    .put("qrTime", System.currentTimeMillis());
+            Response verify = request(site, "/api/v3/app/qr-code/verify", verifyBody, uid, cookie,
+                    null, true);
+            JSONObject verified = new JSONObject(verify.body());
+            int code = verified.optInt("code", -1);
+            if (code != 0) throw new IOException("动态码校验失败（" + code + "）");
+            JSONObject data = verified.optJSONObject("data");
+            String lessonId = data == null ? "" : data.optString("lessonId",
+                    data.optString("lesson_id", ""));
+            String ticket = data == null ? "" : data.optString("ticket", "");
+            if (!lessonId.matches("[0-9]{1,24}") || ticket.trim().isEmpty()) {
+                throw new IOException("动态码响应不完整");
+            }
+            LessonSession.Entry entry = new LessonSession.Entry(lessonId, "", "");
+            JSONObject payload = new JSONObject()
+                    .put("source", 21)
+                    .put("lessonId", lessonId)
+                    .put("joinIfNotIn", true)
+                    .put("ticket", ticket);
+            Response checkin = request(site, "/api/v3/lesson/checkin", payload, uid, cookie,
+                    entry, true);
+            JSONObject checked = new JSONObject(checkin.body());
+            int checkCode = checked.optInt("code", -1);
+            if (checkCode != 0) throw new IOException("签到未通过（" + checkCode + "）");
+            JSONObject checkData = checked.optJSONObject("data");
+            String lessonToken = checkData == null ? ""
+                    : checkData.optString("lessonToken", checkData.optString("lesson_token", ""));
+            if (!lessonToken.trim().isEmpty()) entry.lessonToken = lessonToken;
+            String bearer = header(checkin.headers(), "set-auth");
+            if (!bearer.trim().isEmpty()) entry.bearerToken = bearer;
+            try {
+                loadLessonInfo(site, cookie, uid, entry);
+            } catch (IOException | JSONException ignored) {
+                // 课件稍后由课堂页再拉
+            }
+            LessonSession.put(entry);
+            return entry;
+        } catch (JSONException e) {
+            throw new IOException("动态码结果无法解析", e);
+        }
     }
 
     /**
@@ -181,8 +256,8 @@ final class RainClassroom {
         connection.setRequestProperty("User-Agent", CHROME_UA);
         connection.setRequestProperty("X-Client", "h5");
         connection.setRequestProperty("xtbz", "ykt");
-        if (uid != null && !uid.isBlank()) connection.setRequestProperty("X-UID", uid);
-        if (entry != null && !entry.bearerToken.isBlank()) {
+        if (uid != null && !uid.trim().isEmpty()) connection.setRequestProperty("X-UID", uid);
+        if (entry != null && !entry.bearerToken.trim().isEmpty()) {
             connection.setRequestProperty("Authorization", "Bearer " + entry.bearerToken);
         }
         try {
@@ -220,8 +295,8 @@ final class RainClassroom {
                                                                     String uid, String cookie)
             throws IOException {
         if (!presentationId.matches("[0-9]{1,24}")) throw new IOException("课件编号无效");
-        String path = "/api/v3/lesson/presentation/fetch?presentation_id="
-                + URLEncoder.encode(presentationId, StandardCharsets.UTF_8);
+        // 已校验为纯数字，无需再做 URL 编码；URLEncoder.encode(String, Charset) 在 Android 12 上不可用。
+        String path = "/api/v3/lesson/presentation/fetch?presentation_id=" + presentationId;
         Response response = request(site, path, null, uid, cookie, entry);
         try {
             JSONObject result = new JSONObject(response.body());
@@ -280,11 +355,18 @@ final class RainClassroom {
                 }
                 return new AnswerResult(401, "课堂令牌已失效，请稍后重试");
             } catch (IOException e) {
-                // A closed question may fail with HTTP 500; fall back to the makeup channel.
+                // 请求可能已经被服务端受理（例如读超时），此时自动补交会造成重复提交；
+                // 只有明确的 HTTP 拒绝才走补交通道。
+                if (e instanceof SocketTimeoutException) {
+                    throw new IOException("提交结果未知（网络超时），请先确认是否已提交", e);
+                }
                 try {
                     return retryProblem(site, session, entry, problemId, problemType,
                             result, problemDt);
                 } catch (IOException retryError) {
+                    if (retryError instanceof SocketTimeoutException) {
+                        throw new IOException("补交结果未知（网络超时），请稍后核对", retryError);
+                    }
                     throw e;
                 }
             } catch (JSONException e) {
@@ -314,7 +396,7 @@ final class RainClassroom {
             if (code == 0) return new AnswerResult(0, "作答补交成功");
             if (code == 50028) return new AnswerResult(50028, "该题已在其他端作答");
             String message = json.optString("msg", json.optString("message", ""));
-            return new AnswerResult(code, message.isBlank() ? "补交失败（" + code + "）" : message);
+            return new AnswerResult(code, message.trim().isEmpty() ? "补交失败（" + code + "）" : message);
         } catch (JSONException e) {
             throw new IOException("补交结果无法解析", e);
         }
@@ -336,8 +418,8 @@ final class RainClassroom {
         connection.setRequestProperty("User-Agent", CHROME_UA);
         connection.setRequestProperty("X-Client", "h5");
         connection.setRequestProperty("xtbz", "ykt");
-        if (uid != null && !uid.isBlank()) connection.setRequestProperty("X-UID", uid);
-        if (entry != null && !entry.bearerToken.isBlank()) {
+        if (uid != null && !uid.trim().isEmpty()) connection.setRequestProperty("X-UID", uid);
+        if (entry != null && !entry.bearerToken.trim().isEmpty()) {
             connection.setRequestProperty("Authorization", "Bearer " + entry.bearerToken);
         }
         byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
@@ -354,7 +436,10 @@ final class RainClassroom {
             if (status != 200) {
                 try (InputStream error = connection.getErrorStream()) {
                     String text = error == null ? "" : readResponse(error);
-                    Log.d("RainCheck", "answer HTTP " + status + " body=" + text);
+                    if (BuildConfig.DEBUG) {
+                        Log.d("RainCheck", "answer HTTP " + status + " body="
+                                + (text.length() > 200 ? text.substring(0, 200) : text));
+                    }
                 }
                 throw new IOException("答题请求失败，HTTP " + status);
             }
@@ -375,7 +460,7 @@ final class RainClassroom {
             case 50000 -> "课堂令牌已失效，请稍后重试";
             default -> {
                 String message = json.optString("msg", json.optString("message", ""));
-                yield message.isBlank() ? "提交失败（" + code + "）" : message;
+                yield message.trim().isEmpty() ? "提交失败（" + code + "）" : message;
             }
         };
     }
@@ -389,7 +474,7 @@ final class RainClassroom {
             if (row == null) continue;
             String cover = row.optString("Cover", row.optString("cover",
                     row.optString("cover_url", row.optString("coverUrl", ""))));
-            if (cover.isBlank() || cover.startsWith("rain://")) continue;
+            if (cover.trim().isEmpty() || cover.startsWith("rain://")) continue;
             if (cover.startsWith("//")) {
                 cover = "https:" + cover;
             } else if (!cover.startsWith("http")) {
@@ -428,7 +513,7 @@ final class RainClassroom {
                     options.add(new LessonSession.Option(letter(i), text));
                 } else if (raw instanceof JSONObject bullet) {
                     String label = text(bullet, "Label", "label", "Key", "key");
-                    if (label.isBlank()) label = letter(i);
+                    if (label.trim().isEmpty()) label = letter(i);
                     String value = text(bullet, "Value", "value", "Text", "text",
                             "Content", "content", "Body", "body");
                     options.add(new LessonSession.Option(label, value));
@@ -442,7 +527,7 @@ final class RainClassroom {
     private static String text(JSONObject node, String... keys) {
         for (String key : keys) {
             String value = node.optString(key, "");
-            if (!value.isBlank()) return value;
+            if (!value.trim().isEmpty()) return value;
         }
         return "";
     }
@@ -452,7 +537,7 @@ final class RainClassroom {
     }
 
     private static int mapType(String name, int fallback) {
-        if (name == null || name.isBlank()) return fallback;
+        if (name == null || name.trim().isEmpty()) return fallback;
         String value = name.trim().toLowerCase(Locale.ROOT);
         if (value.matches("\\d{1,2}")) {
             try {
@@ -488,7 +573,7 @@ final class RainClassroom {
 
     private static String appCookie(Context context) {
         YktLogin.Session session = YktLogin.load(context);
-        if (session != null && !session.cookie().isBlank()) return session.cookie();
+        if (session != null && !session.cookie().trim().isEmpty()) return session.cookie();
         return null;
     }
 
@@ -499,10 +584,16 @@ final class RainClassroom {
 
     private static Response request(String site, String path, JSONObject body, String uid,
                                     String cookieOverride, LessonSession.Entry entry) throws IOException {
+        return request(site, path, body, uid, cookieOverride, entry, false);
+    }
+
+    private static Response request(String site, String path, JSONObject body, String uid,
+                                    String cookieOverride, LessonSession.Entry entry, boolean appFlow)
+            throws IOException {
         String address = site + path;
         if (!SlidePdf.rainHost(Uri.parse(address))) throw new IOException("雨课堂节点地址无效");
         String cookie = cookieOverride == null ? CookieManager.getInstance().getCookie(address) : cookieOverride;
-        if (cookie == null || cookie.isBlank()) throw new IOException("请先登录雨课堂");
+        if (cookie == null || cookie.trim().isEmpty()) throw new IOException("请先登录雨课堂");
 
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
         connection.setInstanceFollowRedirects(false);
@@ -512,8 +603,9 @@ final class RainClassroom {
         connection.setRequestProperty("Cookie", cookie);
         connection.setRequestProperty("Referer", site + "/lesson/fullscreen/v3/");
         connection.setRequestProperty("xtbz", "ykt");
-        if (uid != null && !uid.isBlank()) connection.setRequestProperty("X-UID", uid);
-        if (entry != null && !entry.bearerToken.isBlank()) {
+        if (appFlow) connection.setRequestProperty("X-App-Flow", "v3");
+        if (uid != null && !uid.trim().isEmpty()) connection.setRequestProperty("X-UID", uid);
+        if (entry != null && !entry.bearerToken.trim().isEmpty()) {
             connection.setRequestProperty("Authorization", "Bearer " + entry.bearerToken);
         }
         try {
@@ -558,7 +650,7 @@ final class RainClassroom {
     private static void captureTokens(Map<String, List<String>> headers, LessonSession.Entry entry) {
         if (entry == null) return;
         String auth = header(headers, "set-auth");
-        if (auth != null && !auth.isBlank()) entry.bearerToken = auth;
+        if (auth != null && !auth.trim().isEmpty()) entry.bearerToken = auth;
     }
 
     private static String header(Map<String, List<String>> headers, String name) {
@@ -591,7 +683,7 @@ final class RainClassroom {
             if (output.size() + count > 1024 * 1024) throw new IOException("课堂列表响应过大");
             output.write(buffer, 0, count);
         }
-        return output.toString(StandardCharsets.UTF_8);
+        return new String(output.toByteArray(), StandardCharsets.UTF_8);
     }
 
     static List<Lesson> parseActiveLessons(String response) throws IOException {
@@ -607,9 +699,10 @@ final class RainClassroom {
                 String id = row.optString("lessonId");
                 if (!id.matches("[0-9]{1,24}")) continue;
                 String title = row.optString("courseName");
-                if (title.isBlank()) title = row.optString("className");
-                if (title.isBlank()) title = row.optString("classroomName");
-                lessons.add(new Lesson(id, title.isBlank() ? "课堂 " + id : title));
+                if (title.trim().isEmpty()) title = row.optString("className");
+                if (title.trim().isEmpty()) title = row.optString("classroomName");
+                lessons.add(new Lesson(id, title.trim().isEmpty() ? "课堂 " + id : title,
+                        row.optString("classroomId", row.optString("classroom_id", ""))));
             }
             return lessons;
         } catch (JSONException e) {

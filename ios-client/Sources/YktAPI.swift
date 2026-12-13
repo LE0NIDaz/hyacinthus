@@ -2,10 +2,15 @@ import Foundation
 
 enum YktError: LocalizedError {
     case message(String)
+    case dynamicQr
+    /// 请求超时：请求可能已被服务端受理，不能当作"被拒绝"自动重发。
+    case timeout
 
     var errorDescription: String? {
         switch self {
         case .message(let text): return text
+        case .dynamicQr: return "需要扫描动态二维码"
+        case .timeout: return "网络超时，请稍后重试"
         }
     }
 }
@@ -42,7 +47,8 @@ final class YktAPI {
 
     private func makeRequest(_ path: String, method: String = "GET", cookie: String? = nil,
                              uid: String? = nil, bearer: String? = nil, referer: String? = nil,
-                             app: Bool = false, body: Data? = nil, timeout: TimeInterval? = nil) -> URLRequest {
+                             app: Bool = false, appFlow: Bool = false,
+                             body: Data? = nil, timeout: TimeInterval? = nil) -> URLRequest {
         var request = URLRequest(url: URL(string: path, relativeTo: site)!)
         request.httpMethod = method
         request.httpBody = body
@@ -54,6 +60,7 @@ final class YktAPI {
         request.setValue("ykt", forHTTPHeaderField: "xtbz")
         request.setValue(app ? "app" : "h5", forHTTPHeaderField: "x-client")
         if !app { request.setValue("h5", forHTTPHeaderField: "X-Client") }
+        if appFlow { request.setValue("v3", forHTTPHeaderField: "X-App-Flow") }
         if let cookie, !cookie.isEmpty { request.setValue(cookie, forHTTPHeaderField: "Cookie") }
         if let uid, !uid.isEmpty { request.setValue(uid, forHTTPHeaderField: "X-UID") }
         if let bearer, !bearer.isEmpty {
@@ -71,6 +78,8 @@ final class YktAPI {
             return (data, http)
         } catch let error as YktError {
             throw error
+        } catch let error as URLError where error.code == .timedOut {
+            throw YktError.timeout
         } catch {
             throw YktError.message("网络请求失败：\(error.localizedDescription)")
         }
@@ -103,7 +112,9 @@ final class YktAPI {
             let id = row.string("lessonId", "lesson_id")
             guard id.range(of: "^[0-9]{1,24}$", options: .regularExpression) != nil else { return nil }
             let title = row.string("courseName", "className", "classroomName")
-            return Lesson(id: id, title: title.isEmpty ? "课堂 \(id)" : title)
+            let classroomId = row.string("classroomId", "classroom_id")
+            return Lesson(id: id, title: title.isEmpty ? "课堂 \(id)" : title,
+                          classroomId: classroomId)
         }
     }
 
@@ -118,6 +129,7 @@ final class YktAPI {
         let root = try dictionary(data)
         let code = root.int("code", -1)
         guard code == 0 else {
+            if code == 50070 { throw YktError.dynamicQr }
             throw YktError.message(checkinMessage(code))
         }
         if let payload = root["data"] as? [String: Any] {
@@ -130,8 +142,48 @@ final class YktAPI {
         return entry
     }
 
-    func refreshTokens(_ entry: inout LessonEntry, account: Account) async throws {
-        let profile = try await userProfile(cookie: account.cookie)
+    /// 扫码后本机立即用 ticket 完成签到，返回课堂令牌。
+    func joinByDynamicQr(account: Account, qrContent: String) async throws -> LessonEntry {
+        let qrTime = Int64(Date().timeIntervalSince1970 * 1000)
+        let verifyBody: [String: Any] = ["qrContent": qrContent, "qrTime": qrTime]
+        let verifyRequest = makeRequest("/api/v3/app/qr-code/verify", method: "POST",
+                                        cookie: account.cookie, uid: account.uid,
+                                        app: true, appFlow: true,
+                                        body: try JSONSerialization.data(withJSONObject: verifyBody))
+        let (verifyData, _) = try await send(verifyRequest)
+        let verifyRoot = try dictionary(verifyData)
+        let verifyCode = verifyRoot.int("code", -1)
+        guard verifyCode == 0 else {
+            throw YktError.message("动态码校验失败（\(verifyCode)）")
+        }
+        guard let payload = verifyRoot["data"] as? [String: Any] else {
+            throw YktError.message("动态码响应不完整")
+        }
+        let lessonId = payload.string("lessonId", "lesson_id")
+        let ticket = payload.string("ticket")
+        guard lessonId.range(of: "^[0-9]{1,24}$", options: .regularExpression) != nil,
+              !ticket.isEmpty else {
+            throw YktError.message("动态码响应不完整")
+        }
+        let body: [String: Any] = ["source": 21, "lessonId": lessonId,
+                                   "joinIfNotIn": true, "ticket": ticket]
+        let request = makeRequest("/api/v3/lesson/checkin", method: "POST",
+                                  cookie: account.cookie, uid: account.uid,
+                                  app: true, appFlow: true,
+                                  body: try JSONSerialization.data(withJSONObject: body))
+        let (data, http) = try await send(request)
+        let root = try dictionary(data)
+        let code = root.int("code", -1)
+        guard code == 0 else { throw YktError.message("签到未通过（\(code)）") }
+        var entry = LessonEntry(lessonId: lessonId, lessonToken: "", bearer: "")
+        if let checkin = root["data"] as? [String: Any] {
+            entry.lessonToken = checkin.string("lessonToken", "lesson_token")
+        }
+        entry.bearer = header(http, "set-auth")
+        return entry
+    }
+
+    func refreshTokens(_ entry: inout LessonEntry, account: Account) async throws {        let profile = try await userProfile(cookie: account.cookie)
         let body: [String: Any] = ["lessonId": entry.lessonId, "source": 21, "joinIfNotIn": true]
         let request = makeRequest("/api/v3/lesson/checkin", method: "POST", cookie: account.cookie,
                                   uid: profile.uid, app: true,
@@ -252,6 +304,11 @@ final class YktAPI {
                                   body: try JSONSerialization.data(withJSONObject: body))
         do {
             let (data, http) = try await send(request)
+            if http.statusCode >= 500 {
+                // 服务端明确拒绝（收题后常见 500）才走补交通道
+                return try await retry(entry: entry, account: account, problem: problem,
+                                       result: result, dt: dt)
+            }
             let root = try dictionary(data)
             let code = root.int("code", -1)
             if code == 50026 {
@@ -259,9 +316,8 @@ final class YktAPI {
                                        result: result, dt: dt)
             }
             return AnswerResult(code: code, message: answerMessage(code, root))
-        } catch {
-            return try await retry(entry: entry, account: account, problem: problem,
-                                   result: result, dt: dt)
+        } catch YktError.timeout {
+            throw YktError.message("提交结果未知（网络超时），请先确认是否已提交")
         }
     }
 

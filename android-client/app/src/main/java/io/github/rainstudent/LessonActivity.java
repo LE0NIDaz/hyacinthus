@@ -3,6 +3,7 @@ package io.github.rainstudent;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -13,6 +14,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.Html;
 import android.text.InputType;
+import android.util.Base64;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
@@ -37,6 +39,7 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -67,6 +70,8 @@ public final class LessonActivity extends Activity {
     private int socketGeneration;
     private volatile boolean leaving;
     private boolean reconnecting;
+    /** 连续重连次数：用于指数退避，连接成功后清零。 */
+    private int socketAttempts;
     private final Object loadLock = new Object();
     private String loadingId = "";
     private int coverRetriedPage = -1;
@@ -87,6 +92,9 @@ public final class LessonActivity extends Activity {
     private LinearLayout problemCards;
     private TextView problemTitle;
     private int problemSequence;
+    private SharedPreferences problemPrefs;
+    private boolean pendingProblemPanel;
+    private String doneKey;
 
     private static final class CardBinding {
         final RadioGroup radio;
@@ -127,12 +135,15 @@ public final class LessonActivity extends Activity {
             return;
         }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        problemPrefs = getSharedPreferences("lesson_problems", MODE_PRIVATE);
+        doneKey = "done:" + lessonId;
+        answeredProblems.addAll(problemPrefs.getStringSet(doneKey, Set.of()));
         buildUi();
         hideSystemBars();
         if (entry.presentation != null) {
             showPresentation(entry.presentation, -1);
             if (cachedOnly) status.setText("缓存课件 · " + entry.presentation.title());
-        } else if (!entry.activePresentationId.isBlank()) {
+        } else if (!entry.activePresentationId.trim().isEmpty()) {
             loadPresentation(entry.activePresentationId, -1, false);
         } else {
             status.setText("正在等待老师放映课件…");
@@ -146,7 +157,7 @@ public final class LessonActivity extends Activity {
             try {
                 if (!RainClassroom.refreshLessonInfo(getApplicationContext(), site, entry)) return;
                 String id = entry.activePresentationId;
-                if (id.isBlank()) return;
+                if (id.trim().isEmpty()) return;
                 runOnUiThread(() -> {
                     if (leaving) return;
                     if (entry.presentation != null) showPresentation(entry.presentation, -1);
@@ -272,6 +283,7 @@ public final class LessonActivity extends Activity {
             @Override public void onOpen() {
                 if (generation != socketGeneration) return;
                 reconnecting = false;
+                socketAttempts = 0;
                 runOnUiThread(() -> {
                     if (leaving || isFinishing() || isDestroyed()) return;
                     if (entry.presentation == null) status.setText("已连接课堂，等待课件…");
@@ -299,9 +311,14 @@ public final class LessonActivity extends Activity {
     private void scheduleReconnect() {
         if (reconnecting || leaving) return;
         reconnecting = true;
+        socketAttempts = Math.min(socketAttempts + 1, 5);
+        // 3s → 6s → 12s → 24s → 30s，并叠加 0~1s 抖动，避免断网恢复时全体同时重连。
+        long delay = Math.min(30000L, 3000L << (socketAttempts - 1));
+        delay += (long) (Math.random() * 1000);
+        final long pause = delay;
         new Thread(() -> {
             try {
-                Thread.sleep(3000);
+                Thread.sleep(pause);
             } catch (InterruptedException e) {
                 return;
             }
@@ -402,13 +419,13 @@ public final class LessonActivity extends Activity {
             case "slidenav" -> handleSlideEvent(event);
             case "showpresentation" -> {
                 String pres = event.optString("presentation", presentationId(event));
-                // Only seed problems the server still considers open; the timeline is historical.
-                parseTimeline(event.optJSONArray("timeline"), pres, new HashSet<>());
-                if (!pres.isBlank()) loadPresentation(pres, pageOf(event), false);
+                // Seed the timeline so late joiners see problems already published in this lesson.
+                parseTimeline(event.optJSONArray("timeline"), pres, null);
+                if (!pres.trim().isEmpty()) loadPresentation(pres, pageOf(event), false);
             }
             case "presentationupdated", "presentationcreated" -> {
                 String pres = event.optString("presentation", presentationId(event));
-                if (!pres.isBlank()) loadPresentation(pres, -1, true);
+                if (!pres.trim().isEmpty()) loadPresentation(pres, -1, true);
             }
             case "slide", "slideupdated", "presentationon", "slideshow" -> handleSlideEvent(event);
             case "unlockproblem", "problem" -> handleProblemEvent(event);
@@ -420,7 +437,21 @@ public final class LessonActivity extends Activity {
                     : event.optJSONObject("remark").optString("prob", ""));
             case "showfinished", "presentationoff", "presentationstop" ->
                     runOnUiThread(() -> status.setText("老师已结束课件放映"));
-            case "lessonfinished" -> runOnUiThread(() -> status.setText("课堂已结束"));
+            case "lessonfinished" -> {
+                runOnUiThread(() -> status.setText("课堂已结束"));
+                YktLogin.Session session = YktLogin.load(this);
+                String endedLesson = lessonId;
+                if (session != null && endedLesson != null) {
+                    io.execute(() -> {
+                        try {
+                            Cloud.reportLessonEnd(getApplicationContext(),
+                                    session.userId(), endedLesson);
+                        } catch (IOException ignored) {
+                            // 离线时由服务端定时回收
+                        }
+                    });
+                }
+            }
             default -> {
             }
         }
@@ -428,7 +459,7 @@ public final class LessonActivity extends Activity {
 
     private void handleHello(JSONObject event) {
         String message = event.optString("message", "");
-        if (!message.isBlank()) {
+        if (!message.trim().isEmpty()) {
             Log.d("RainWs", "hello rejected: " + message);
             runOnUiThread(() -> status.setText("课堂连接鉴权失败，请点底部「重连」"));
             return;
@@ -439,12 +470,12 @@ public final class LessonActivity extends Activity {
             unlocked = new HashSet<>();
             for (int i = 0; i < rows.length(); i++) {
                 String id = rows.optString(i, "");
-                if (!id.isBlank()) unlocked.add(id);
+                if (!id.trim().isEmpty()) unlocked.add(id);
             }
         }
         String pres = event.optString("presentation", "");
         parseTimeline(event.optJSONArray("timeline"), pres, unlocked);
-        if (!pres.isBlank()) {
+        if (!pres.trim().isEmpty()) {
             loadPresentation(pres, pageOf(event), false);
         } else if (entry.presentation == null) {
             runOnUiThread(() -> status.setText("已连接课堂，等待老师放映课件…"));
@@ -456,30 +487,39 @@ public final class LessonActivity extends Activity {
         if (timeline == null) return;
         String pres = presOverride == null ? "" : presOverride;
         int page = -1;
+        boolean hasOpen = false;
+        long now = System.currentTimeMillis();
         for (int i = 0; i < timeline.length(); i++) {
             JSONObject item = timeline.optJSONObject(i);
             if (item == null) continue;
             String type = item.optString("type");
             if ("slide".equals(type)) {
-                if (pres.isBlank()) pres = item.optString("pres", "");
+                if (pres.trim().isEmpty()) pres = item.optString("pres", "");
                 int si = item.optInt("si", -1);
                 if (si > 0) page = si;
             } else if ("problem".equals(type)) {
                 String id = item.optString("prob", item.optString("problemid", ""));
-                if (id.isBlank() || (unlocked != null && !unlocked.contains(id))) continue;
+                if (id.trim().isEmpty() || answeredProblems.contains(id)) continue;
                 LessonSession.Problem problem = findProblem(id);
                 if (problem == null) continue;
                 long dt = item.optLong("dt", 0);
                 int limit = item.optInt("limit", -1);
+                boolean open = (unlocked != null && unlocked.contains(id))
+                        || (limit > 0 && (millisOf(dt) > 0 ? millisOf(dt) : now) + limit * 1000L > now);
+                // Historical problems are added as cards but never auto-pop the panel.
                 addProblem(problem, limit, dt, false);
+                if (open) hasOpen = true;
             }
         }
-        if (!pres.isBlank()) loadPresentation(pres, page, false);
-        runOnUiThread(() -> {
-            if (!openProblems.isEmpty() && (problemPanel == null || !problemPanel.isShowing())) {
-                showProblemPanel();
-            }
-        });
+        if (!pres.trim().isEmpty()) loadPresentation(pres, page, false);
+        if (hasOpen) {
+            runOnUiThread(() -> {
+                if (!openProblems.isEmpty()
+                        && (problemPanel == null || !problemPanel.isShowing())) {
+                    showProblemPanel();
+                }
+            });
+        }
     }
 
     private void handleSlideEvent(JSONObject event) {
@@ -488,7 +528,7 @@ public final class LessonActivity extends Activity {
         int page = pageOf(event);
         int slideIndex = event.optInt("slideindex", event.optInt("index", -1));
         if (slide != null) {
-            if (pres.isBlank()) {
+            if (pres.trim().isEmpty()) {
                 pres = slide.optString("pres", slide.optString("presentation",
                         slide.optString("presentationid")));
             }
@@ -497,7 +537,7 @@ public final class LessonActivity extends Activity {
         }
         if (page < 0 && slideIndex >= 0) page = slideIndex + 1;
         String active = entry.presentation == null ? entry.activePresentationId : entry.presentation.id();
-        if (!pres.isBlank() && !pres.equals(active)) {
+        if (!pres.trim().isEmpty() && !pres.equals(active)) {
             loadPresentation(pres, page, false);
         } else if (page > 0) {
             showPage(page - 1);
@@ -516,7 +556,7 @@ public final class LessonActivity extends Activity {
     }
 
     private void loadPresentation(String presentationId, int page, boolean force) {
-        if (leaving || presentationId == null || presentationId.isBlank()) return;
+        if (leaving || presentationId == null || presentationId.trim().isEmpty()) return;
         synchronized (loadLock) {
             if (!force && presentationId.equals(loadingId)) return;
             if (!force && entry.presentation != null && presentationId.equals(entry.presentation.id())) {
@@ -570,6 +610,8 @@ public final class LessonActivity extends Activity {
                 status.setText("课件没有可用页面");
                 return;
             }
+            // Also seeds problems for late joiners and for entries made before the deck is shown.
+            seedPresentationProblems(presentation);
             status.setText(presentation.title() + " · 共 " + slides.size() + " 页");
             showPageNow(page > 0 ? page - 1 : 0);
         });
@@ -578,7 +620,6 @@ public final class LessonActivity extends Activity {
     private void prefetchCovers(LessonSession.Presentation presentation) {
         try {
             prefetch.execute(() -> {
-                SlidePdf.prune(getApplicationContext());
                 for (LessonSession.Slide slide : presentation.slides()) {
                     if (leaving) return;
                     try {
@@ -588,6 +629,8 @@ public final class LessonActivity extends Activity {
                     } catch (IOException | RuntimeException ignored) {
                     }
                 }
+                // 预取写入后再按 TTL / 容量清理，避免刚缓存的页面被立即裁掉。
+                SlidePdf.prune(getApplicationContext());
             });
         } catch (RejectedExecutionException ignored) {
         }
@@ -705,7 +748,7 @@ public final class LessonActivity extends Activity {
         if (node == null) node = event;
         String id = node.optString("prob", node.optString("problemid",
                 node.optString("problemID", node.optString("problemId", ""))));
-        if (id.isBlank()) return;
+        if (id.trim().isEmpty()) return;
         long dt = node.optLong("dt", node.optLong("Dt", 0));
         int limit = node.optInt("limit", -1);
         if (dt > 0) problemTimes.put(id, secondsOf(dt));
@@ -721,7 +764,7 @@ public final class LessonActivity extends Activity {
                 if (findProblem(id) == null) {
                     String pres = entry.presentation != null
                             ? entry.presentation.id() : entry.activePresentationId;
-                    if (!pres.isBlank()) {
+                    if (!pres.trim().isEmpty()) {
                         try {
                             entry.presentation = RainClassroom.fetchPresentation(
                                     getApplicationContext(), site, entry, pres);
@@ -738,18 +781,20 @@ public final class LessonActivity extends Activity {
                         Toast.makeText(this, "收到题目但未取到题干，请点「重连」后重试",
                                 Toast.LENGTH_LONG).show();
                     } else {
+                        reopenProblem(id);
                         addProblem(found, limit, dt, true);
                     }
                 });
             });
             return;
         }
+        reopenProblem(id);
         addProblem(problem, limit, dt, true);
     }
 
     private void updateProblemDeadline(JSONObject event) {
         String id = event.optString("problemid", event.optString("prob", ""));
-        if (id.isBlank()) return;
+        if (id.trim().isEmpty()) return;
         int limit = event.optInt("limit", -1);
         long now = event.optLong("now", System.currentTimeMillis());
         long dt = event.optLong("dt", 0);
@@ -759,6 +804,7 @@ public final class LessonActivity extends Activity {
         }
         long remaining = limit * 1000L - Math.max(0, now - (dt > 0 ? dt : now));
         problemDeadlines.put(id, System.currentTimeMillis() + Math.max(0, remaining));
+        reopenProblem(id);
     }
 
     private void extendProblem(JSONObject event) {
@@ -766,7 +812,7 @@ public final class LessonActivity extends Activity {
         if (node == null) node = event;
         String id = node.optString("problemid", node.optString("prob",
                 node.optString("problemId", "")));
-        if (id.isBlank()) return;
+        if (id.trim().isEmpty()) return;
         int limit = node.optInt("limit", -1);
         long dt = millisOf(node.optLong("dt", 0));
         if (limit <= 0) {
@@ -774,10 +820,25 @@ public final class LessonActivity extends Activity {
         } else {
             problemDeadlines.put(id, (dt > 0 ? dt : System.currentTimeMillis()) + limit * 1000L);
         }
+        // A collected problem becomes answerable again once the teacher adds time.
+        reopenProblem(id);
+        if (!openProblems.containsKey(id) && !answeredProblems.contains(id)) {
+            LessonSession.Problem problem = findProblem(id);
+            if (problem != null) addProblem(problem, limit, dt, false);
+        }
     }
 
-    private void addProblem(LessonSession.Problem problem, int limit, long dt, boolean open) {
-        if (problem == null || problem.id().isBlank()
+    /** Persist answered ids so re-entering or reconnecting never re-opens submitted problems. */
+    private void markAnswered(String problemId) {
+        if (problemId == null || problemId.trim().isEmpty()) return;
+        answeredProblems.add(problemId);
+        if (problemPrefs == null || doneKey == null) return;
+        Set<String> saved = new HashSet<>(problemPrefs.getStringSet(doneKey, Set.of()));
+        saved.add(problemId);
+        problemPrefs.edit().putStringSet(doneKey, saved).apply();
+    }
+
+    private void addProblem(LessonSession.Problem problem, int limit, long dt, boolean open) {        if (problem == null || problem.id().trim().isEmpty()
                 || answeredProblems.contains(problem.id()) || closedProblems.contains(problem.id())) {
             return;
         }
@@ -800,12 +861,62 @@ public final class LessonActivity extends Activity {
 
     private LessonSession.Problem findProblem(String id) {
         LessonSession.Presentation presentation = entry == null ? null : entry.presentation;
-        if (presentation == null || id == null || id.isBlank()) return null;
+        if (presentation == null || id == null || id.trim().isEmpty()) return null;
         for (LessonSession.Slide slide : presentation.slides()) {
             LessonSession.Problem problem = slide.problem();
             if (problem != null && id.equals(problem.id())) return problem;
         }
         return null;
+    }
+
+    /**
+     * Add every problem embedded in the courseware, including ones pushed before this device
+     * joined and ones the teacher has not opened yet, so「答题」always lists the whole lesson.
+     */
+    private void seedPresentationProblems(LessonSession.Presentation presentation) {
+        if (presentation == null) return;
+        for (LessonSession.Slide slide : presentation.slides()) {
+            LessonSession.Problem problem = slide.problem();
+            if (problem == null) continue;
+            addProblem(problem, -1, problem.dt(), false);
+        }
+        runOnUiThread(() -> {
+            if (!pendingProblemPanel || openProblems.isEmpty() || leaving) return;
+            pendingProblemPanel = false;
+            showProblemPanel();
+        });
+    }
+
+    /**
+     * The teacher can extend a problem after collecting it. Re-open the card so students who
+     * missed the original window can still answer late.
+     */
+    private void reopenProblem(String id) {
+        if (id == null || id.trim().isEmpty() || !closedProblems.remove(id)) return;
+        runOnUiThread(() -> {
+            if (leaving || isFinishing() || isDestroyed()) return;
+            CardBinding binding = cards.get(id);
+            if (binding == null) {
+                LessonSession.Problem problem = findProblem(id);
+                if (problem != null) addProblem(problem, -1, problem.dt(), false);
+                return;
+            }
+            if (answeredProblems.contains(id)) return;
+            binding.status.setText("老师已延长作答时间，可继续补答");
+            binding.submit.setEnabled(true);
+            enableAnswerInputs(binding);
+            refreshCountdowns();
+        });
+    }
+
+    private static void enableAnswerInputs(CardBinding binding) {
+        if (binding.radio != null) {
+            for (int i = 0; i < binding.radio.getChildCount(); i++) {
+                binding.radio.getChildAt(i).setEnabled(true);
+            }
+        }
+        for (CheckBox box : binding.boxes) box.setEnabled(true);
+        if (binding.input != null) binding.input.setEnabled(true);
     }
 
     /** Server timestamps arrive in milliseconds; answer requests expect seconds. */
@@ -822,7 +933,9 @@ public final class LessonActivity extends Activity {
         runOnUiThread(() -> {
             if (leaving || isFinishing() || isDestroyed()) return;
             if (openProblems.isEmpty()) {
-                Toast.makeText(this, "当前没有可作答的题目", Toast.LENGTH_SHORT).show();
+                pendingProblemPanel = true;
+                Toast.makeText(this, "正在获取课堂题目…", Toast.LENGTH_SHORT).show();
+                retryLessonInfo();
                 return;
             }
             if (problemPanel != null && problemPanel.isShowing()) {
@@ -886,10 +999,10 @@ public final class LessonActivity extends Activity {
         header.addView(countdown);
         card.addView(header);
 
-        if (!problem.coverUrl().isBlank()) {
+        if (!problem.coverUrl().trim().isEmpty()) {
             ImageView cover = new ImageView(this);
             cover.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            boolean imageOnly = problem.body().isBlank() || !hasOptionText(problem);
+            boolean imageOnly = problem.body().trim().isEmpty() || !hasOptionText(problem);
             int height = dp(imageOnly ? 220 : 140);
             card.addView(cover, new LinearLayout.LayoutParams(-1, height));
             String url = problem.coverUrl();
@@ -910,7 +1023,7 @@ public final class LessonActivity extends Activity {
             });
         }
 
-        if (!problem.body().isBlank()) {
+        if (!problem.body().trim().isEmpty()) {
             TextView body = ui.body(this, plainText(problem.body(), 8000), ui.onSurface, 15);
             body.setPadding(0, dp(8), 0, dp(6));
             card.addView(body);
@@ -961,6 +1074,8 @@ public final class LessonActivity extends Activity {
         CardBinding binding = new CardBinding(radio, input, countdown, state, submit);
         binding.boxes.addAll(boxes);
         cards.put(problem.id(), binding);
+        Button ai = ui.text(this, "AI辅助", () -> askAi(problem, binding));
+        footer.addView(ai, footer.getChildCount() - 1);
         submit.setOnClickListener(view -> submitCard(problem, binding));
         problemCards.addView(card);
         if (problemTitle != null) {
@@ -971,26 +1086,111 @@ public final class LessonActivity extends Activity {
 
     private static boolean hasOptionText(LessonSession.Problem problem) {
         for (LessonSession.Option option : problem.options()) {
-            if (option.text() != null && !option.text().isBlank()) return true;
+            if (option.text() != null && !option.text().trim().isEmpty()) return true;
         }
         return false;
     }
 
     private static String optionText(LessonSession.Option option) {
         String text = option.text();
-        if (text == null || text.isBlank()) return option.label();
+        if (text == null || text.trim().isEmpty()) return option.label();
         return option.label() + ". " + plainText(text, 500);
     }
 
     /** Convert rich text to plain text; malformed or extreme HTML must never crash the viewer. */
     private static String plainText(String html, int limit) {
-        if (html == null || html.isBlank()) return "";
+        if (html == null || html.trim().isEmpty()) return "";
         String value = html.length() > limit ? html.substring(0, limit) : html;
         try {
             return Html.fromHtml(value, Html.FROM_HTML_MODE_LEGACY).toString();
         } catch (Throwable error) {
             return value;
         }
+    }
+
+    /** 用云端 AI 给出推荐答案并回填到卡片；结果仅供参考。 */
+    private void askAi(LessonSession.Problem problem, CardBinding binding) {
+        YktLogin.Session session = YktLogin.load(this);
+        if (session == null || !Cloud.consentAgreed(this, session.userId())
+                || !Cloud.registered(this, session.userId())) {
+            Toast.makeText(this, "请先在设置开启云端共享", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        binding.status.setText("AI 正在作答…");
+        submit(() -> {
+            try {
+                List<String> options = new ArrayList<>();
+                for (LessonSession.Option option : problem.options()) {
+                    options.add(option.text() == null ? "" : plainText(option.text(), 300));
+                }
+                String question = plainText(problem.body(), 4000);
+                String image = "";
+                if (question.trim().isEmpty() && !problem.coverUrl().trim().isEmpty()) {
+                    Bitmap bitmap = SlidePdf.load(getApplicationContext(), Uri.parse(problem.coverUrl()));
+                    image = toDataUrl(bitmap);
+                }
+                Cloud.Answer answer = Cloud.answer(getApplicationContext(), session.userId(),
+                        question, options, problem.typeName(), image, lessonId);
+                runOnUiThread(() -> applyAiAnswer(problem, binding, answer));
+            } catch (IOException | RuntimeException e) {
+                String message = e.getMessage() == null ? "AI 请求失败" : e.getMessage();
+                runOnUiThread(() -> {
+                    if (leaving || isFinishing() || isDestroyed()) return;
+                    binding.status.setText(message);
+                });
+            }
+        });
+    }
+
+    private void applyAiAnswer(LessonSession.Problem problem, CardBinding binding, Cloud.Answer answer) {
+        if (leaving || isFinishing() || isDestroyed()) return;
+        String choice = answer.choice() == null ? "" : answer.choice().trim().toUpperCase(Locale.ROOT);
+        List<String> picks = new ArrayList<>();
+        if (!choice.isEmpty()) picks.add(choice);
+        for (String alt : answer.alternatives()) {
+            if (alt != null && !alt.trim().isEmpty()) picks.add(alt.trim().toUpperCase(Locale.ROOT));
+        }
+        for (String pick : picks) selectOption(problem, binding, pick, pick.equals(choice));
+        if (problem.isText() && answer.text() != null && !answer.text().trim().isEmpty()) {
+            binding.input.setText(answer.text().trim());
+        }
+        binding.status.setText(choice.isEmpty() ? "AI 已填入答案" : "AI 推荐 " + choice);
+        String message = answer.explain() == null || answer.explain().trim().isEmpty()
+                ? "AI 没有返回解析。" : answer.explain();
+        new AlertDialog.Builder(this).setTitle("AI 辅助 · 仅供参考")
+                .setMessage(message)
+                .setPositiveButton("知道了", null)
+                .show();
+    }
+
+    private void selectOption(LessonSession.Problem problem, CardBinding binding,
+                              String label, boolean recommended) {
+        if (problem.isMultiple()) {
+            for (CheckBox box : binding.boxes) {
+                if (!label.equals(box.getTag())) continue;
+                box.setChecked(true);
+                if (recommended && !box.getText().toString().contains("（AI推荐）")) {
+                    box.setText(box.getText() + "（AI推荐）");
+                }
+            }
+            return;
+        }
+        if (binding.radio == null) return;
+        for (int i = 0; i < binding.radio.getChildCount(); i++) {
+            View child = binding.radio.getChildAt(i);
+            if (!(child instanceof RadioButton) || !label.equals(child.getTag())) continue;
+            RadioButton button = (RadioButton) child;
+            button.setChecked(true);
+            if (recommended && !button.getText().toString().contains("（AI推荐）")) {
+                button.setText(button.getText() + "（AI推荐）");
+            }
+        }
+    }
+
+    private static String toDataUrl(Bitmap bitmap) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 80, out);
+        return "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
     }
 
     private void submitCard(LessonSession.Problem problem, CardBinding binding) {
@@ -1010,7 +1210,7 @@ public final class LessonActivity extends Activity {
                 }
             }
         }
-        if (labels.isEmpty() && text.isBlank()) {
+        if (labels.isEmpty() && text.trim().isEmpty()) {
             Toast.makeText(this, "请先作答", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -1027,14 +1227,15 @@ public final class LessonActivity extends Activity {
                     if (leaving || isFinishing() || isDestroyed()) return;
                     binding.status.setText(answer.message());
                     if (answer.code() == 0) {
-                        answeredProblems.add(problem.id());
+                        markAnswered(problem.id());
                         markCardDone(binding, "已提交");
                     } else if (answer.code() == 50028) {
-                        answeredProblems.add(problem.id());
+                        markAnswered(problem.id());
                         markCardDone(binding, "已在其他端作答");
                     } else if (answer.code() == 50026) {
+                        closedProblems.add(problem.id());
                         binding.status.setText("题目已结束");
-                        binding.submit.setEnabled(true);
+                        binding.submit.setEnabled(false);
                     } else {
                         binding.submit.setEnabled(true);
                     }
@@ -1065,7 +1266,7 @@ public final class LessonActivity extends Activity {
         if (id == null) id = "";
         String problemId = id;
         runOnUiThread(() -> {
-            if (problemId.isBlank()) return;
+            if (problemId.trim().isEmpty()) return;
             closedProblems.add(problemId);
             problemDeadlines.remove(problemId);
             CardBinding binding = cards.get(problemId);

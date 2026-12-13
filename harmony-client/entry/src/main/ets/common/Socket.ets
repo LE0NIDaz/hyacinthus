@@ -10,6 +10,7 @@ export class LessonSocket {
   private heartbeat: number = -1;
   private closed: boolean = false;
   private retry: number = -1;
+  private attempts: number = 0;
   private lessonId: string;
   private lessonToken: string;
   private userId: string;
@@ -31,7 +32,8 @@ export class LessonSocket {
     const ws = webSocket.createWebSocket();
     this.ws = ws;
     ws.on('open', () => {
-      hilog.info(0x0000, 'Hyacinthus', 'ws open lesson=%{public}s', this.lessonId);
+      this.attempts = 0;
+      hilog.info(0x0000, 'Hyacinthus', 'ws open lesson=%{private}s', this.lessonId);
       this.sendHello();
       this.startHeartbeat();
       this.onOpen();
@@ -40,8 +42,7 @@ export class LessonSocket {
       if (typeof data !== 'string') {
         return;
       }
-      hilog.info(0x0000, 'Hyacinthus', 'ws message %{public}s',
-        data.length > 1200 ? data.substring(0, 1200) : data);
+      // 课堂帧可能包含题目、身份等信息，只在调试构建里按需打印，绝不写入系统公共日志。
       try {
         this.onEvent(JSON.parse(data) as Object);
       } catch (error) {
@@ -121,12 +122,16 @@ export class LessonSocket {
     if (this.retry !== -1) {
       return;
     }
+    // 指数退避 + 抖动：全班同时断网时不会在同一秒集体重连。
+    this.attempts = this.attempts + 1;
+    const base = Math.min(30000, 3000 * Math.pow(2, Math.min(4, this.attempts - 1)));
+    const delay = base + Math.floor(Math.random() * 1000);
     this.retry = setTimeout(() => {
       this.retry = -1;
       if (!this.closed) {
         this.connect();
       }
-    }, 3000);
+    }, delay);
   }
 
   close(): void {

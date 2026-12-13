@@ -62,4 +62,4 @@ $hdc = '<DevEco Studio 安装目录>\sdk\default\openharmony\toolchains\hdc.exe'
 - 本工程不发布正式签名构建，仓库仅提供源码；仅在个人测试设备上验证
 - 测试签名：DevEco 自动签名（调试证书 + Debug Profile），Profile 设备列表为你的测试设备，换机需连接设备后重新生成
 - 正式签名包无法用 `hdc install` 侧载（not trusted app source），调试包仅用于已登记设备
-- 调试包 versionCode 为 1000002；重新构建并 `hdc install -r` 即可覆盖升级并保留应用数据
+- 调试包 versionCode 为 1000005（1.1.2）；重新构建并 `hdc install -r` 即可覆盖升级并保留应用数据

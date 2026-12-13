@@ -22,17 +22,18 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hyacinthus.rainclassroom
         PRODUCT_NAME: Hyacinthus
-        MARKETING_VERSION: "1.0.1"
-        CURRENT_PROJECT_VERSION: "2"
+        MARKETING_VERSION: "1.1.2"
+        CURRENT_PROJECT_VERSION: "5"
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: 风信子
-        CFBundleShortVersionString: "1.0.1"
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "1.1.2"
+        CFBundleVersion: "5"
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -45,6 +46,7 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        NSLocationWhenInUseUsageDescription: 用于位置签到
+        NSCameraUsageDescription: 用于扫描课堂动态二维码签到
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-        NSLocationWhenInUseUsageDescription: 用于位置签到

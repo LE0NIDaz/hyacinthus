@@ -2,19 +2,73 @@ plugins {
     id 'com.android.application' version '8.7.3'
 }
 
+def keystoreFile = rootProject.file('keystore.properties')
+def keystore = new Properties()
+if (keystoreFile.exists()) {
+    keystoreFile.withInputStream { keystore.load(it) }
+}
+def cloudDomain = keystore.getProperty('cloudDomain', '')
+def cloudFallback = keystore.getProperty('cloudFallback', '')
+
 android {
     namespace 'io.github.rainstudent'
     compileSdk 35
 
     defaultConfig {
         applicationId 'com.hyacinthus.rainclassroom'
-        minSdk 33
+        minSdk 31
         targetSdk 35
-        versionCode 2
-        versionName '1.0.1'
+        versionCode 5
+        versionName '1.1.2'
+    }
+    buildFeatures {
+        buildConfig true
+    }
+    flavorDimensions 'dist'
+    productFlavors {
+        // 私密分发：内置自建服务地址，签名与公开版一致
+        full {
+            dimension 'dist'
+            buildConfigField 'String', 'CLOUD_DOMAIN', '"' + cloudDomain + '"'
+            buildConfigField 'String', 'CLOUD_FALLBACK', '"' + cloudFallback + '"'
+            buildConfigField 'boolean', 'CLOUD_BUILTIN', 'true'
+        }
+        // GitHub 开源版：不含任何服务地址，用户自行填写自建服务
+        oss {
+            dimension 'dist'
+            buildConfigField 'String', 'CLOUD_DOMAIN', '""'
+            buildConfigField 'String', 'CLOUD_FALLBACK', '""'
+            buildConfigField 'boolean', 'CLOUD_BUILTIN', 'false'
+        }
+    }
+    signingConfigs {
+        release {
+            if (keystoreFile.exists()) {
+                storeFile file(keystore.getProperty('storeFile'))
+                storePassword keystore.getProperty('storePassword')
+                keyAlias keystore.getProperty('keyAlias')
+                keyPassword keystore.getProperty('keyPassword')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    implementation 'com.google.android.material:material:1.13.0'
+    implementation 'androidx.core:core:1.15.0'
+    implementation 'androidx.camera:camera-core:1.4.1'
+    implementation 'androidx.camera:camera-camera2:1.4.1'
+    implementation 'androidx.camera:camera-lifecycle:1.4.1'
+    implementation 'androidx.camera:camera-view:1.4.1'
+    implementation 'com.google.zxing:core:3.5.3'
 }

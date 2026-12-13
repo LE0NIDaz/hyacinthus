@@ -1,8 +1,8 @@
 # 风信子 · 多端学生课堂客户端
 
-一个面向学生的多端课堂辅助客户端，当前适配雨课堂（RainClassroom），Android、iOS/iPadOS、HarmonyOS 三端，纯本地直连官方接口、无中间服务器。
+一个面向学生的多端课堂辅助客户端，当前适配雨课堂（RainClassroom），Android、iOS/iPadOS、HarmonyOS 三端。默认纯本地直连官方接口，不经过任何第三方服务器；可选接入自建云端（`server/`），仅在用户明确同意后用于多人扫码签到与 AI 辅助答题。
 
-- Android：Java + 原生 Activity，`minSdk 26 / targetSdk 35`，包名 `io.github.rainstudent`
+- Android：Java + 原生 Activity，`minSdk 31 / targetSdk 35`，`applicationId` 为 `com.hyacinthus.rainclassroom`（Java 包名为 `io.github.rainstudent`）
 - iOS/iPadOS：SwiftUI，最低 iOS 17.6，Bundle ID `com.hyacinthus.rainclassroom`
 - HarmonyOS：ArkTS + ArkUI，最低 HarmonyOS 5.0（API 12），Bundle ID `com.hyacinthus.hmos`
 
@@ -19,18 +19,20 @@
 | 课件全览、图片预缓存（12h / 约 300 张） | ✅ | ✅ | ✅ |
 | 随堂答题：单选 / 多选 / 填空 / 主观 | ✅ | ✅ | ✅ |
 | 超时补交（`/problem/retry`） | ✅ | ✅ | ✅ |
-| 位置签到（经纬度 + 范围校验） | ✅ | ✅ | ✅ |
+| 位置签到（经纬度 + 范围校验，实验性） | ✅ | ✅ | ✅ |
 | 课件导出 PDF | ✅ | ✅ | ✅ |
 | 离线查看已缓存课件 | ✅ | ✅ | ✅ |
+| 多人扫码签到 / AI 辅助答题（可选自建云端） | ✅ | ✅ | ✅ |
 
-手机号登录未实现：官方登录页使用腾讯验证码，在普通 WebView 中白屏/被裁切，故入口已隐藏。
+手机号登录未实现：官方登录页使用腾讯验证码，在普通 WebView 中白屏/被裁切，相关代码已从三端移除，仅保留扫码登录。
 
 ## 目录结构
 
 ```
-android-client/   Android 源码、构建脚本（javac + d8 + aapt2，无需 Gradle）
+android-client/   Android 源码（Gradle / AGP），含 keystore.properties 与 oss/full 两个 flavor
 ios-client/       iOS SwiftUI 工程（XcodeGen），含 Info.plist 配置
 harmony-client/   HarmonyOS ArkTS 工程（DevEco Studio / hvigor）
+server/           可选自建云端（Node.js），多人扫码签到与 AI 辅助答题
 .github/          GitHub Actions（iOS 未签名 IPA 构建）
 ```
 
@@ -43,13 +45,17 @@ harmony-client/   HarmonyOS ArkTS 工程（DevEco Studio / hvigor）
 
 ```powershell
 cd android-client
-.\build-debug.ps1 -Sdk '<Android SDK 路径>'
 
-.\build-release.ps1 -Sdk '<Android SDK 路径>' `
-  -Keystore '<你的>.jks' -StorePass '<密码>' -KeyAlias 'hyacinthus'
+# 调试包（flavor：full 带内置服务器信息，oss 不带）
+.\gradlew.bat assembleFullDebug
+
+# 发布包（读取 keystore.properties；oss flavor 用于开源版本）
+.\gradlew.bat assembleFullRelease
 ```
 
-产物：`android-client/app/build/rainstudent-debug.apk` 或 `hyacinthus-release.apk`。
+产物：`android-client/app/build/outputs/apk/<flavor>/<buildType>/`。
+
+> `build-debug.ps1` / `build-release.ps1` 是早期的 javac + d8 直编脚本，仍可用于无 Gradle 场景。
 
 ### iOS（macOS）
 

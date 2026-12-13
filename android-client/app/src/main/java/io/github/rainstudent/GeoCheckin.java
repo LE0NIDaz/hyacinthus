@@ -83,7 +83,7 @@ final class GeoCheckin {
     private static Response get(Context context, String site, LessonSession.Entry entry,
                                 String path, String extra) throws IOException {
         String query = lessonParams(entry);
-        if (extra != null && !extra.isBlank()) query += "&" + extra;
+        if (extra != null && !extra.trim().isEmpty()) query += "&" + extra;
         return request(context, site, entry, path + "?" + query, null);
     }
 
@@ -98,10 +98,10 @@ final class GeoCheckin {
         if (!SlidePdf.rainHost(Uri.parse(address))) throw new IOException("雨课堂节点地址无效");
         YktLogin.Session session = YktLogin.load(context);
         String cookie = session == null ? null : session.cookie();
-        if (cookie == null || cookie.isBlank()) {
+        if (cookie == null || cookie.trim().isEmpty()) {
             cookie = CookieManager.getInstance().getCookie(address);
         }
-        if (cookie == null || cookie.isBlank()) throw new IOException("请先登录雨课堂");
+        if (cookie == null || cookie.trim().isEmpty()) throw new IOException("请先登录雨课堂");
 
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
         connection.setInstanceFollowRedirects(false);
@@ -110,7 +110,7 @@ final class GeoCheckin {
         connection.setRequestProperty("Accept", "application/json");
         connection.setRequestProperty("Cookie", cookie);
         connection.setRequestProperty("Referer", site + "/lesson/fullscreen/v3/");
-        if (!entry.bearerToken.isBlank()) {
+        if (!entry.bearerToken.trim().isEmpty()) {
             connection.setRequestProperty("Authorization", "Bearer " + entry.bearerToken);
         }
         try {
@@ -136,7 +136,7 @@ final class GeoCheckin {
                     output.write(buffer, 0, count);
                 }
                 try {
-                    parsed = new JSONObject(output.toString(StandardCharsets.UTF_8));
+                    parsed = new JSONObject(new String(output.toByteArray(), StandardCharsets.UTF_8));
                 } catch (JSONException ignored) {
                 }
             }
@@ -153,7 +153,7 @@ final class GeoCheckin {
         int code = response.body.optInt("code", -1);
         String message = response.body.optString("message", response.body.optString("msg", ""));
         if (code != 0 || data == null) {
-            return new State(false, 0, 0, 0, 0, message.isBlank() ? "无法获取位置签到状态（" + code + "）" : message);
+            return new State(false, 0, 0, 0, 0, message.trim().isEmpty() ? "无法获取位置签到状态（" + code + "）" : message);
         }
         JSONObject session = data.optJSONObject("session");
         if (session == null) session = data.optJSONObject("locationCheckInSession");
@@ -184,6 +184,6 @@ final class GeoCheckin {
         int code = body.optInt("code", -1);
         String message = body.optString("message", body.optString("msg", body.optString("m", "")));
         if (code == 0) return "";
-        return message.isBlank() ? "服务端返回 code=" + code : message + "（" + code + "）";
+        return message.trim().isEmpty() ? "服务端返回 code=" + code : message + "（" + code + "）";
     }
 }
