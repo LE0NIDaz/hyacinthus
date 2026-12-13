@@ -160,8 +160,8 @@ function tokensOf(user) {
 }
 
 function addToken(user, token) {
-  // 最多保留 6 台设备，超出后淘汰最早的令牌。
-  const list = [...tokensOf(user), token].slice(-6);
+  // 最多保留 10 台设备，超出后淘汰最早的令牌。
+  const list = [...tokensOf(user), token].slice(-10);
   user.clientTokens = list;
   user.clientToken = list[0];
   return token;
@@ -221,8 +221,7 @@ function appHeaders(user) {
 }
 
 /**
- * 首次注册时向雨课堂核实 Cookie 归属：
- * 只校验字段格式的话，知道别人 userId 的人可以冒名注册并拿到对方的客户端令牌。
+ * 核实 Cookie 归属，返回 true / 'invalid'（会话失效）/ 'mismatch'（不是该账号）/ null（上游不可用）。
  */
 async function verifyCookieOwner(userId, cookie) {
   try {
@@ -231,13 +230,22 @@ async function verifyCookieOwner(userId, cookie) {
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
     const body = await res.json();
-    if (body.code !== 0) return false;
+    if (body.code !== 0) return 'invalid';
     const data = body.data || {};
     const owner = String(data.id ?? data.user_id ?? data.userId ?? '');
-    return owner !== '' && owner === String(userId);
+    if (owner === '') return 'invalid';
+    return owner === String(userId) ? true : 'mismatch';
   } catch {
     return null;
   }
+}
+
+/** 把 verifyCookieOwner 的结果映射成对外错误；true 返回 null 表示可以继续。 */
+function ownerError(owner) {
+  if (owner === 'invalid') return {code: 403, msg: 'Cookie 已失效，请重新登录该账号'};
+  if (owner === 'mismatch') return {code: 403, msg: 'Cookie 与 userId 不匹配'};
+  if (owner === null) return {code: 502, msg: '无法连接雨课堂校验账号，请稍后重试'};
+  return null;
 }
 
 async function postJson(user, path, payload) {
@@ -830,12 +838,8 @@ const server = http.createServer(async (req, res) => {
         }
         if (needOwnerCheck) {
           const owner = await verifyCookieOwner(userId, cookie);
-          if (owner === false) {
-            return json(res, 403, {code: 403, msg: 'Cookie 与 userId 不匹配，无法注册'});
-          }
-          if (owner === null) {
-            return json(res, 502, {code: 502, msg: '无法连接雨课堂校验账号，请稍后重试'});
-          }
+          const error = ownerError(owner);
+          if (error) return json(res, error.code, {code: error.code, msg: error.msg});
         }
         const user = upsertUser(body);
         let token = headerToken;
@@ -880,12 +884,8 @@ const server = http.createServer(async (req, res) => {
         return json(res, 400, {code: 400, msg: 'cookie 必须包含 sessionid 和 sid'});
       }
       const owner = await verifyCookieOwner(userId, cookie);
-      if (owner === false) {
-        return json(res, 403, {code: 403, msg: 'Cookie 与 userId 不匹配'});
-      }
-      if (owner === null) {
-        return json(res, 502, {code: 502, msg: '无法连接雨课堂校验账号，请稍后重试'});
-      }
+      const error = ownerError(owner);
+      if (error) return json(res, error.code, {code: error.code, msg: error.msg});
       // 设备重装丢失令牌时的恢复路径：追加一枚新令牌，不踢掉其他已登录设备。
       const token = addToken(existing, newClientToken());
       store.resetAt[userId] = Date.now();
