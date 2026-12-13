@@ -115,8 +115,10 @@ cd harmony-client
 
 ## 许可
 
-本项目以 [Apache License 2.0](LICENSE) 开源。
+本项目以 [GNU Affero General Public License v3.0](LICENSE)（AGPL-3.0）开源，Copyright (C) 2026 ZYTEric。
 
-- 你可以自由使用、修改、分发，包括商业用途，但需保留版权与许可声明，修改过的文件需标注更改
+- 你可以自由使用、修改、分发，但衍生作品必须继续以 AGPL-3.0 发布，并保留版权与许可声明；修改过的文件需标注更改
+- 通过网络向用户提供服务时，必须按 AGPL-3.0 第 13 条向使用者提供对应源码
 - 不提供任何担保，使用风险自负
 - 相关平台名称与商标归其权利人所有；本项目为第三方非官方客户端，与其无任何关联
+- 第三方组件（ZXing、AndroidX / CameraX / Material Components 等）仍遵循其各自的许可证
