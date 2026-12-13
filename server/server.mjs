@@ -96,7 +96,13 @@ function loadStore() {
   if (!fs.existsSync(STORE_PATH)) return {users: {}};
   try {
     const parsed = JSON.parse(fs.readFileSync(STORE_PATH, 'utf8'));
-    return {users: parsed.users || {}, grants: parsed.grants || {}, lessonGrants: parsed.lessonGrants || {}};
+    return {
+      users: parsed.users || {},
+      grants: parsed.grants || {},
+      lessonGrants: parsed.lessonGrants || {},
+      // 重置冷却要跨重启保留：否则每次部署都会重新开放互踢窗口。
+      resetAt: parsed.resetAt || {},
+    };
   } catch (e) {
     throw new Error(`读取 ${STORE_PATH} 失败：${e.message}`);
   }
@@ -108,6 +114,19 @@ if (KEY_INFO.created && Object.keys(store.users).length > 0) {
   console.error(`[ykt-fanout] 致命错误：${KEY_PATH} 不存在，但 store.json 里已有 ${Object.keys(store.users).length} 个账号。`);
   console.error('[ykt-fanout] 新生成的密钥无法解密已有 cookieEnc，请先恢复原 cookie.key（或设置 COOKIE_KEY）再启动。');
   process.exit(1);
+}
+
+// 密钥存在但内容不对（例如 store 从备份恢复、COOKIE_KEY 换了值）时启动仍会「成功」，
+// 这里主动试解一次，把问题在启动日志里说清楚，而不是等用户同步时才暴露。
+{
+  const users = Object.values(store.users);
+  if (users.length > 0) {
+    const broken = users.filter((user) => tryDecrypt(user.cookieEnc) === null);
+    if (broken.length > 0) {
+      console.warn(`[ykt-fanout] 警告：${broken.length}/${users.length} 个账号的 cookieEnc 无法解密。`);
+      console.warn('[ykt-fanout] 多半是 cookie.key / COOKIE_KEY 与数据不匹配；这些账号会在下次同步时重新登记。');
+    }
+  }
 }
 
 function saveStore() {
@@ -321,6 +340,9 @@ setInterval(() => {
   }
   for (const [uid, last] of lastCheckins) {
     if (now - Number(last.at || 0) > LAST_CHECKIN_TTL_MS) lastCheckins.delete(uid);
+  }
+  for (const [uid, at] of Object.entries(store.resetAt || {})) {
+    if (now - Number(at || 0) > 7 * 24 * 60 * 60 * 1000) delete store.resetAt[uid];
   }
 }, 10 * 60 * 1000).unref();
 
@@ -669,7 +691,6 @@ function clientIp(req) {
   return String(req.socket.remoteAddress || '');
 }
 
-const resetUsers = new Map();
 const resetHits = new Map();
 function resetAllowed(ip) {
   const now = Date.now();
@@ -827,6 +848,10 @@ const server = http.createServer(async (req, res) => {
       if (!resetAllowed(clientIp(req))) {
         return json(res, 429, {code: 429, msg: '重置过于频繁，请稍后再试'});
       }
+      // 同一账号 10 分钟只能重置一次（检查放在最前面，冷却期内不再打上游）。
+      if (Date.now() - (store.resetAt[userId] || 0) < 10 * 60 * 1000) {
+        return json(res, 429, {code: 429, msg: '该账号刚重置过，请稍后再试'});
+      }
       const cookie = String(body.cookie || '').trim();
       if (!cookie.includes('sessionid=') || !cookie.includes('sid=')) {
         return json(res, 400, {code: 400, msg: 'cookie 必须包含 sessionid 和 sid'});
@@ -838,14 +863,9 @@ const server = http.createServer(async (req, res) => {
       if (owner === null) {
         return json(res, 502, {code: 502, msg: '无法连接雨课堂校验账号，请稍后重试'});
       }
-      // 同一账号 10 分钟只能重置一次：否则两台共享 Cookie 的设备可以互相把对方踢下线。
-      const lastReset = resetUsers.get(userId) || 0;
-      if (Date.now() - lastReset < 10 * 60 * 1000) {
-        return json(res, 429, {code: 429, msg: '该账号刚重置过，请稍后再试'});
-      }
       // 设备重装丢失令牌时的恢复路径：凭真实 Cookie 换新令牌，旧设备随之失效。
       existing.clientToken = newClientToken();
-      resetUsers.set(userId, Date.now());
+      store.resetAt[userId] = Date.now();
       console.log(`[reset] user=${userId} ip=${clientIp(req)} at=${new Date().toISOString()}`);
       existing.cookieEnc = encrypt(cookie);
       existing.updatedAt = Date.now();
