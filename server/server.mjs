@@ -136,13 +136,13 @@ function parseCookie(cookie) {
   return parts;
 }
 
-function appHeaders(user) {  const cookie = decrypt(user.cookieEnc);
+function headersForCookie(userId, cookie) {
   const parts = parseCookie(cookie);
   const headers = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
     Cookie: cookie,
-    'X-UID': String(user.userId),
+    'X-UID': String(userId),
     'x-client': 'app',
     xtbz: 'ykt',
     'User-Agent': 'Android',
@@ -151,6 +151,30 @@ function appHeaders(user) {  const cookie = decrypt(user.cookieEnc);
   };
   if (parts.csrftoken) headers['x-csrftoken'] = parts.csrftoken;
   return headers;
+}
+
+function appHeaders(user) {
+  return headersForCookie(user.userId, decrypt(user.cookieEnc));
+}
+
+/**
+ * 首次注册时向雨课堂核实 Cookie 归属：
+ * 只校验字段格式的话，知道别人 userId 的人可以冒名注册并拿到对方的客户端令牌。
+ */
+async function verifyCookieOwner(userId, cookie) {
+  try {
+    const res = await fetch(BASE + '/api/v3/user/basic-info', {
+      headers: headersForCookie(userId, cookie),
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+    const body = await res.json();
+    if (body.code !== 0) return false;
+    const data = body.data || {};
+    const owner = String(data.id ?? data.user_id ?? data.userId ?? '');
+    return owner !== '' && owner === String(userId);
+  } catch {
+    return null;
+  }
 }
 
 async function postJson(user, path, payload) {
@@ -260,6 +284,47 @@ async function runPool(items, limit, worker) {
 const jobs = new Map();
 // 每个用户最近一次云端代签结果（供 App 轮询）
 const lastCheckins = new Map();
+
+const JOB_TTL_MS = 60 * 60 * 1000;
+const LAST_CHECKIN_TTL_MS = 6 * 60 * 60 * 1000;
+
+// 任务与签到结果都只在内存里：不加清理的话，一学期下来会线性涨到 OOM。
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, job] of jobs) {
+    const end = Number(job.finishedAt || job.createdAt || 0);
+    if (end && now - end > JOB_TTL_MS) jobs.delete(id);
+  }
+  for (const [uid, last] of lastCheckins) {
+    if (now - Number(last.at || 0) > LAST_CHECKIN_TTL_MS) lastCheckins.delete(uid);
+  }
+}, 10 * 60 * 1000).unref();
+
+/** 对外只暴露计数与扫码者自己的结果，绝不回传同课堂其他同学的姓名和 ID。 */
+function jobView(job, viewerId) {
+  const own = viewerId
+      ? job.results.find((row) => String(row.userId) === String(viewerId))
+      : null;
+  return {
+    id: job.id,
+    classroomId: job.classroomId,
+    status: job.status,
+    total: job.total,
+    verified: job.verified,
+    ok: job.ok,
+    skipped: job.skipped || 0,
+    createdAt: job.createdAt,
+    finishedAt: job.finishedAt,
+    durationMs: job.durationMs,
+    grant: job.grant || null,
+    me: own ? {
+      userId: own.userId,
+      ok: Boolean(own.ok),
+      stage: own.stage || '',
+      lessonId: own.lessonId || '',
+    } : null,
+  };
+}
 
 function upsertUser(body) {
   const userId = String(body.userId || '').trim();
@@ -550,16 +615,35 @@ function telemetryAllowed(ip) {
   return bucket.count <= 30;
 }
 
+const qrHits = new Map();
+/** 扫码触发 fan-out 的限流：每用户/IP 每分钟 12 次，够正常补扫，挡得住脚本刷。 */
+function qrAllowed(key) {
+  const now = Date.now();
+  const bucket = qrHits.get(key) || {at: 0, count: 0};
+  if (now - bucket.at > 60_000) {
+    bucket.at = now;
+    bucket.count = 0;
+  }
+  bucket.count += 1;
+  qrHits.set(key, bucket);
+  if (qrHits.size > 5000) {
+    for (const [k, v] of qrHits) {
+      if (now - v.at > 60_000) qrHits.delete(k);
+    }
+  }
+  return bucket.count <= 20;
+}
+
 function json(res, status, body) {
   const raw = JSON.stringify(body);
   res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(raw)});
   res.end(raw);
 }
 
-function authorized(req, url) {
-  const header = req.headers['x-admin-token'] || '';
-  const query = url.searchParams.get('token') || '';
-  return header === ADMIN_TOKEN || query === ADMIN_TOKEN;
+function authorized(req) {
+  // 只接受请求头里的口令：?token= 会进代理/访问日志，且比较必须恒定时间。
+  const header = String(req.headers['x-admin-token'] || '');
+  return sameToken(header, ADMIN_TOKEN);
 }
 
 async function readJson(req) {
@@ -626,7 +710,30 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && url.pathname === '/api/users/self-register') {
       const body = await readJson(req);
+      const userId = String(body.userId || '').trim();
+      if (!/^\d{1,24}$/.test(userId)) {
+        return json(res, 400, {code: 400, msg: 'userId 必须是数字'});
+      }
+      const existing = store.users[userId];
       try {
+        if (existing) {
+          // 已注册账号只能由持有原客户端令牌的设备更新，
+          // 否则知道别人 userId 就能改掉会话并拿到对方的云端令牌。
+          const token = String(req.headers['x-client-token'] || '');
+          if (!sameToken(existing.clientToken, token)) {
+            return json(res, 403, {code: 403, msg: '该账号已注册，更新会话需要原客户端令牌'});
+          }
+        } else {
+          // 首次注册必须证明这个 Cookie 确实属于该 userId。
+          const cookie = String(body.cookie || '').trim();
+          const owner = await verifyCookieOwner(userId, cookie);
+          if (owner === false) {
+            return json(res, 403, {code: 403, msg: 'Cookie 与 userId 不匹配，无法注册'});
+          }
+          if (owner === null) {
+            return json(res, 502, {code: 502, msg: '无法连接雨课堂校验账号，请稍后重试'});
+          }
+        }
         const user = upsertUser(body);
         return json(res, 200, {
           code: 0,
@@ -639,9 +746,13 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    const isAdmin = authorized(req, url);
+    const isAdmin = authorized(req);
     const client = isAdmin ? null : clientUser(req);
-    if (!isAdmin && !client) {
+    // 未注册设备也要能发起 fan-out 并轮询任务号：这两个接口按课堂池派发，不依赖扫码者身份。
+    const anonymousAllowed =
+        (req.method === 'POST' && url.pathname === '/api/qr') ||
+        (req.method === 'GET' && url.pathname.startsWith('/api/jobs/'));
+    if (!isAdmin && !client && !anonymousAllowed) {
       return json(res, 401, {code: 401, msg: 'invalid admin token or X-Client-Token'});
     }
 
@@ -795,7 +906,20 @@ const server = http.createServer(async (req, res) => {
       if (!isDynamicQr(qrContent)) {
         return json(res, 400, {code: 400, msg: 'qrContent 必须是雨课堂动态签到 URL'});
       }
-      const contributorId = client ? client.userId : String(body.userId || '').trim();
+      const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '')
+          .split(',')[0].trim();
+      if (!qrAllowed(`${client ? client.userId : 'anon'}|${ip}`)) {
+        return json(res, 429, {code: 429, msg: '扫码请求过于频繁，请稍后再试'});
+      }
+      // 同一课堂同时只跑一个任务：避免连点/补扫把全班账号重复打到雨课堂。
+      for (const running of jobs.values()) {
+        if (running.status === 'running' && String(running.classroomId) === classroomId
+            && Date.now() - running.createdAt < 3000) {
+          return json(res, 429, {code: 429, msg: '本课堂已有进行中的签到任务，请稍后重试'});
+        }
+      }
+      // 未注册设备可以触发 fan-out，但不能冒名指定 contributor（会影响 AI 授权归属）。
+      const contributorId = client ? client.userId : '';
       const job = createJob(classroomId, qrContent, contributorId);
       return json(res, 200, {code: 0, jobId: job.id, total: job.total, contributorId: job.contributorId});
     }
@@ -804,10 +928,10 @@ const server = http.createServer(async (req, res) => {
       const id = decodeURIComponent(url.pathname.slice('/api/jobs/'.length));
       const job = jobs.get(id);
       if (!job) return json(res, 404, {code: 404, msg: 'job not found'});
-      if (client && String(job.contributorId) !== String(client.userId)) {
+      if (!isAdmin && client && String(job.contributorId) !== String(client.userId)) {
         return json(res, 403, {code: 403, msg: '只能查看自己发布的任务'});
       }
-      return json(res, 200, {code: 0, job});
+      return json(res, 200, {code: 0, job: isAdmin ? job : jobView(job, client ? client.userId : '')});
     }
 
     if (await gateway.handleHttp(req, res, {url, userId: client?.userId, isAdmin, readJson})) return;

@@ -14,20 +14,28 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import urllib.request
 from html import unescape
 
-ADB = r"C:\platform-tools\adb.exe"
+ADB = os.environ.get("ADB") or shutil.which("adb") or r"C:\platform-tools\adb.exe"
 
 
 def read_phone_session(device: str, package: str, prefs: str) -> dict:
+    # package/prefs 会拼进 su -c 的命令行：先做白名单校验并 shell 转义，避免命令注入。
+    if not re.fullmatch(r"[A-Za-z0-9_.]+", package):
+        raise SystemExit("包名不合法")
+    if not re.fullmatch(r"[A-Za-z0-9_.]+\.xml", prefs):
+        raise SystemExit("首选项文件名不合法")
     path = f"/data/data/{package}/shared_prefs/{prefs}"
     out = subprocess.run(
-        [ADB, "-s", device, "exec-out", "su", "-c", f"cat {path}"],
+        [ADB, "-s", device, "exec-out", "su", "-c", f"cat {shlex.quote(path)}"],
         check=True, capture_output=True, timeout=20,
     ).stdout.decode("utf-8", "replace")
 
