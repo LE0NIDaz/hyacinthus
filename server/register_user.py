@@ -46,6 +46,8 @@ def read_phone_session(device: str, package: str, prefs: str) -> dict:
     cookie, uid = get("cookie"), get("uid")
     if not cookie or not uid:
         raise SystemExit("手机中没有找到有效会话，请先登录风信子")
+    if cookie.startswith("v1.") or cookie.startswith("v1:"):
+        raise SystemExit("客户端已改为加密存储（v1 密文），脚本读不到明文 Cookie；请改用 App 内的云端共享")
     return {"cookie": cookie, "user_id": uid, "name": get("name")}
 
 

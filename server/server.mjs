@@ -616,7 +616,7 @@ function telemetryAllowed(ip) {
 }
 
 const qrHits = new Map();
-/** 扫码触发 fan-out 的限流：每用户/IP 每分钟 12 次，够正常补扫，挡得住脚本刷。 */
+/** 扫码触发 fan-out 的限流：每用户/IP 每分钟 20 次，够正常补扫，挡得住脚本刷。 */
 function qrAllowed(key) {
   const now = Date.now();
   const bucket = qrHits.get(key) || {at: 0, count: 0};
@@ -632,6 +632,30 @@ function qrAllowed(key) {
     }
   }
   return bucket.count <= 20;
+}
+
+// 只有显式信任反代时才读 X-Forwarded-For：否则客户端可伪造该头绕过限流。
+const TRUST_PROXY = process.env.TRUST_PROXY === '1';
+
+function clientIp(req) {
+  if (TRUST_PROXY) {
+    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    if (forwarded) return forwarded;
+  }
+  return String(req.socket.remoteAddress || '');
+}
+
+const resetHits = new Map();
+function resetAllowed(ip) {
+  const now = Date.now();
+  const bucket = resetHits.get(ip) || {at: 0, count: 0};
+  if (now - bucket.at > 60_000) {
+    bucket.at = now;
+    bucket.count = 0;
+  }
+  bucket.count += 1;
+  resetHits.set(ip, bucket);
+  return bucket.count <= 5;
 }
 
 function json(res, status, body) {
@@ -715,6 +739,7 @@ const server = http.createServer(async (req, res) => {
         return json(res, 400, {code: 400, msg: 'userId 必须是数字'});
       }
       const existing = store.users[userId];
+      const cookie = String(body.cookie || '').trim();
       try {
         if (existing) {
           // 已注册账号只能由持有原客户端令牌的设备更新，
@@ -723,9 +748,19 @@ const server = http.createServer(async (req, res) => {
           if (!sameToken(existing.clientToken, token)) {
             return json(res, 403, {code: 403, msg: '该账号已注册，更新会话需要原客户端令牌'});
           }
+          // 令牌只证明「有权更新这条云端记录」，换新 Cookie 时仍要确认它属于该账号，
+          // 否则拿到令牌的人可以把会话换成自己的，云端代签就签到别人头上。
+          if (cookie !== decrypt(existing.cookieEnc)) {
+            const owner = await verifyCookieOwner(userId, cookie);
+            if (owner === false) {
+              return json(res, 403, {code: 403, msg: '新 Cookie 与 userId 不匹配'});
+            }
+            if (owner === null) {
+              return json(res, 502, {code: 502, msg: '无法连接雨课堂校验账号，请稍后重试'});
+            }
+          }
         } else {
           // 首次注册必须证明这个 Cookie 确实属于该 userId。
-          const cookie = String(body.cookie || '').trim();
           const owner = await verifyCookieOwner(userId, cookie);
           if (owner === false) {
             return json(res, 403, {code: 403, msg: 'Cookie 与 userId 不匹配，无法注册'});
@@ -744,6 +779,36 @@ const server = http.createServer(async (req, res) => {
       } catch (e) {
         return json(res, 400, {code: 400, msg: String(e.message || e)});
       }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/users/reset') {
+      const body = await readJson(req);
+      const userId = String(body.userId || '').trim();
+      if (!/^\d{1,24}$/.test(userId)) {
+        return json(res, 400, {code: 400, msg: 'userId 必须是数字'});
+      }
+      const existing = store.users[userId];
+      if (!existing) return json(res, 404, {code: 404, msg: 'user not found'});
+      if (!resetAllowed(clientIp(req))) {
+        return json(res, 429, {code: 429, msg: '重置过于频繁，请稍后再试'});
+      }
+      const cookie = String(body.cookie || '').trim();
+      if (!cookie.includes('sessionid=') || !cookie.includes('sid=')) {
+        return json(res, 400, {code: 400, msg: 'cookie 必须包含 sessionid 和 sid'});
+      }
+      const owner = await verifyCookieOwner(userId, cookie);
+      if (owner === false) {
+        return json(res, 403, {code: 403, msg: 'Cookie 与 userId 不匹配'});
+      }
+      if (owner === null) {
+        return json(res, 502, {code: 502, msg: '无法连接雨课堂校验账号，请稍后重试'});
+      }
+      // 设备重装丢失令牌时的恢复路径：凭真实 Cookie 换新令牌，旧设备随之失效。
+      existing.clientToken = newClientToken();
+      existing.cookieEnc = encrypt(cookie);
+      existing.updatedAt = Date.now();
+      saveStore();
+      return json(res, 200, {code: 0, msg: 'OK', clientToken: existing.clientToken});
     }
 
     const isAdmin = authorized(req);
@@ -906,8 +971,7 @@ const server = http.createServer(async (req, res) => {
       if (!isDynamicQr(qrContent)) {
         return json(res, 400, {code: 400, msg: 'qrContent 必须是雨课堂动态签到 URL'});
       }
-      const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '')
-          .split(',')[0].trim();
+      const ip = clientIp(req);
       if (!qrAllowed(`${client ? client.userId : 'anon'}|${ip}`)) {
         return json(res, 429, {code: 429, msg: '扫码请求过于频繁，请稍后再试'});
       }
