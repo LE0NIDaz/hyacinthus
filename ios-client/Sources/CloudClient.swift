@@ -41,13 +41,27 @@ final class CloudClient {
 
     private let defaults = UserDefaults.standard
     private let session: URLSession
-    private let domain = "https://example.com"
-    private let fallback = "http://127.0.0.1:8788"
+    private let domain: String
+    private let fallback: String
     private let consentUnknown = 0
     private let consentAgree = 1
     private let consentDecline = 2
 
     private init() {
+        // 云端地址不写死在源码里：由构建时打入的 CloudConfig.plist 注入（不入库），
+        // 缺失时只保留设置里手动填写的地址或纯本地功能。
+        var builtinDomain = ""
+        var builtinFallback = ""
+        if let url = Bundle.main.url(forResource: "CloudConfig", withExtension: "plist"),
+           let data = try? Data(contentsOf: url),
+           let root = try? PropertyListSerialization.propertyList(
+               from: data, options: [], format: nil) as? [String: String] {
+            builtinDomain = root["domain"] ?? ""
+            builtinFallback = root["fallback"] ?? ""
+        }
+        domain = builtinDomain
+        fallback = builtinFallback
+
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 20
         config.timeoutIntervalForResource = 60
@@ -75,7 +89,8 @@ final class CloudClient {
         let custom = customBase()
         if !custom.isEmpty { return [custom] }
         let preferred = defaults.integer(forKey: "cloudPreferred")
-        return preferred == 1 ? [fallback, domain] : [domain, fallback]
+        let ordered = preferred == 1 ? [fallback, domain] : [domain, fallback]
+        return ordered.filter { !$0.isEmpty }
     }
 
     private func markPreferred(_ base: String) {
@@ -225,7 +240,9 @@ final class CloudClient {
                          body: [String: Any]? = nil, timeout: TimeInterval = 20) async throws
         -> [String: Any] {
         var lastError: Error?
-        for base in bases() {
+        let bases = bases()
+        if bases.isEmpty { throw CloudError.message("未配置云端服务地址") }
+        for base in bases {
             do {
                 guard let url = URL(string: base + path) else {
                     throw CloudError.message("服务地址无效")

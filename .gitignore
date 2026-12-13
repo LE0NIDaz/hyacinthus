@@ -13,6 +13,8 @@ local.properties
 android-client/keystore.properties
 # 私密构建专用资源（含备用服务器地址，不随开源仓库分发）
 android-client/app/src/full/
+ios-client/Sources/CloudConfig.plist
+harmony-client/entry/src/main/resources/rawfile/cloud.json
 # 设备 UDID / Team ID 等隐私配置（只放本机 ~/.hyacinthus/devices.conf）
 scripts/devices.conf
 **/devices.conf

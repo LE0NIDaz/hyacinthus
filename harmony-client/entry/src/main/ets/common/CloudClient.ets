@@ -1,12 +1,11 @@
 import { http } from '@kit.NetworkKit';
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Account, CloudCheckin } from './Models';
 
 const STORE_NAME: string = 'hyacinthus_cloud';
-const DOMAIN: string = 'https://example.com';
-const FALLBACK: string = 'http://127.0.0.1:8788';
 
 export class CloudError extends Error {
   constructor(message: string) {
@@ -89,10 +88,19 @@ interface QrEnvelope {
   jobId?: string;
 }
 
+/** 构建时注入的云端地址（rawfile/cloud.json，不入库）。 */
+interface CloudConfigFile {
+  domain?: string;
+  fallback?: string;
+}
+
 /** 自建云端：授权、会话池、动态码 fan-out 与代签结果。 */
 export class CloudClient {
   private static instance: CloudClient | null = null;
   private data: preferences.Preferences | null = null;
+  private domain: string = '';
+  private fallbackBase: string = '';
+  private builtinLoaded: boolean = false;
 
   static shared(): CloudClient {
     if (CloudClient.instance === null) {
@@ -105,6 +113,23 @@ export class CloudClient {
     if (this.data === null) {
       this.data = await preferences.getPreferences(context, STORE_NAME);
     }
+    if (this.builtinLoaded) {
+      return;
+    }
+    this.builtinLoaded = true;
+    // 云端地址不写死在源码里：由 rawfile/cloud.json 注入，缺失时仅在设置里手动填写后可用。
+    try {
+      const bytes = context.resourceManager.getRawFileContentSync('cloud.json');
+      const text = util.TextDecoder.create('utf-8').decodeToString(bytes);
+      const config = JSON.parse(text) as CloudConfigFile;
+      this.domain = config.domain !== undefined ? config.domain : '';
+      this.fallbackBase = config.fallback !== undefined ? config.fallback : '';
+    } catch (error) {
+      this.domain = '';
+      this.fallbackBase = '';
+    }
+    hilog.info(0x0000, 'Hyacinthus', 'cloud config builtin=%{public}d',
+      this.domain.length > 0 || this.fallbackBase.length > 0 ? 1 : 0);
   }
 
   private async value(key: string, fallback: string): Promise<string> {
@@ -217,7 +242,10 @@ export class CloudClient {
       return [custom];
     }
     const preferred = await this.value('preferred', '0');
-    return preferred === '1' ? [FALLBACK, DOMAIN] : [DOMAIN, FALLBACK];
+    const order: string[] = preferred === '1'
+      ? [this.fallbackBase, this.domain]
+      : [this.domain, this.fallbackBase];
+    return order.filter((item: string) => item.length > 0);
   }
 
   // ---------- 会话 ----------
@@ -348,7 +376,11 @@ export class CloudClient {
   private async request(path: string, method: http.RequestMethod, token: string,
     body: Record<string, Object> | null = null, timeout: number = 20000): Promise<Object> {
     let lastError: Error | null = null;
-    for (const base of await this.bases()) {
+    const bases = await this.bases();
+    if (bases.length === 0) {
+      throw new CloudError('未配置云端服务地址');
+    }
+    for (const base of bases) {
       const client = http.createHttp();
       try {
         const header: Record<string, string> = {
