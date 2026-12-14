@@ -7,8 +7,8 @@
 
 用法：
   python server/publish_qr.py --server http://127.0.0.1:8788 \
-      --admin-token <token> --classroom-id 12345678 \
-      --relay http://192.0.2.10:8787/qr
+      --admin-token <token> --classroom-id <课堂ID> \
+      --relay http://<教师PC局域网IP>:8787/qr
 """
 from __future__ import annotations
 
