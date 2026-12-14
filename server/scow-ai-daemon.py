@@ -8,8 +8,8 @@
   - 105 分钟提前提下一棒（作业上限 2 小时，Slurm 不能续时限）。
 
 用法：
-  set SCOW_COOKIE_FILE=D:\\Project\\Lumine\\.scow-cookies.json
-  set SCOW_MODEL_DIR=/data/home/0000000000000/models/Qwen2.5-7B-Instruct
+  set SCOW_COOKIE_FILE=<本机 cookie 文件绝对路径>
+  set SCOW_MODEL_DIR=/data/home/<学号>/models/<模型目录>
   python server\\scow-ai-daemon.py --interval 120 --renew 6300
 
 自定义启动命令（SCOW_SERVER_CMD，可用 {model_dir} {model_name} {port}）：
@@ -17,7 +17,7 @@
 
 AI Gateway 侧对应环境变量：
   AI_PROVIDER=openai
-  AI_HOST_HEADER=scow.example.edu.cn
+  AI_HOST_HEADER=<集群反代域名>
   AI_INSECURE=1
   # AI_BASE_URL 不用设，守护会写 data/ai-backend.json
 """
@@ -35,11 +35,11 @@ import urllib3
 
 urllib3.disable_warnings()
 
-BASE = os.environ.get("SCOW_BASE", "https://scow.example.edu.cn").rstrip("/")
+BASE = os.environ.get("SCOW_BASE", "").rstrip("/")
 HOST_HEADER = os.environ.get("SCOW_HOST_HEADER", "")
-CLUSTER = os.environ.get("SCOW_CLUSTER", "example_cluster")
-USER = os.environ.get("SCOW_USER_ID", "0000000000000")
-ACCOUNT = os.environ.get("SCOW_ACCOUNT", "example_account")
+CLUSTER = os.environ.get("SCOW_CLUSTER", "")
+USER = os.environ.get("SCOW_USER_ID", "")
+ACCOUNT = os.environ.get("SCOW_ACCOUNT", "")
 PARTITION = os.environ.get("SCOW_PARTITION", "TRAIN")
 QOS = os.environ.get("SCOW_QOS", "high")
 HOME = os.environ.get("SCOW_HOME", f"/data/home/{USER}")
@@ -169,7 +169,7 @@ def health(s: requests.Session, node: str) -> dict | None:
         return None
     url = f"{BASE}/api/proxy/{CLUSTER}/relative/{node}/{PORT}/v1/models"
     try:
-        r = s.get(url, timeout=15, headers={"Host": "scow.example.edu.cn"})
+        r = s.get(url, timeout=15, headers={"Host": HOST_HEADER} if HOST_HEADER else None)
     except Exception:
         return None
     if r.status_code != 200:
@@ -195,12 +195,25 @@ def write_backend(node: str, job_id: int | None) -> None:
     log(f"后端就绪 node={node} job={job_id}")
 
 
+def require_env() -> None:
+    # 集群地址/集群名/学号/账号不随仓库分发，必须由使用者通过环境变量提供
+    missing = [
+        name for name, value in (
+            ("SCOW_BASE", BASE), ("SCOW_CLUSTER", CLUSTER),
+            ("SCOW_USER_ID", USER), ("SCOW_ACCOUNT", ACCOUNT),
+        ) if not value
+    ]
+    if missing:
+        raise SystemExit("请先设置环境变量：" + "、".join(missing))
+
+
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--interval", type=int, default=120)
     p.add_argument("--renew", type=int, default=6300, help="作业运行多少秒后提前提下一棒")
     p.add_argument("--dry-run", action="store_true", help="只打印提交命令")
     args = p.parse_args()
+    require_env()
 
     if args.dry_run:
         print(server_cmd())
