@@ -7,11 +7,11 @@
   3. 本机通过 SCOW 反代轮询取回 probe.txt，打印并保存到 server/data/scow-probe.txt。
 
 用法：
-  set SCOW_COOKIE_FILE=D:\\Project\\Lumine\\.scow-cookies.json
+  set SCOW_COOKIE_FILE=<本机 cookie 文件绝对路径>
   python server\\scow-probe.py
   python server\\scow-probe.py --no-submit   # 只取已有 ykt-probe 作业的结果
 
-注意：scow.example.edu.cn 目前只在校内网络 / 校园 DNS 下可解析；不在校内时本脚本会直接报解析失败。
+注意：集群域名通常只在校内网络 / 校园 DNS 下可解析；不在校内时本脚本会直接报解析失败。
 """
 from __future__ import annotations
 
@@ -28,13 +28,14 @@ import urllib3
 
 urllib3.disable_warnings()
 
-BASE = os.environ.get("SCOW_BASE", "https://scow.example.edu.cn").rstrip("/")
+BASE = os.environ.get("SCOW_BASE", "").rstrip("/")
 HOST_HEADER = os.environ.get("SCOW_HOST_HEADER", "")
-CLUSTER = "example_cluster"
-USER = "0000000000000"
-ACCOUNT = "example_account"
-PARTITION = "TRAIN"
-QOS = "high"
+CLUSTER = os.environ.get("SCOW_CLUSTER", "")
+USER = os.environ.get("SCOW_USER_ID", "")
+ACCOUNT = os.environ.get("SCOW_ACCOUNT", "")
+PARTITION = os.environ.get("SCOW_PARTITION", "TRAIN")
+QOS = os.environ.get("SCOW_QOS", "high")
+
 JOB_NAME = "ykt-probe"
 HOME = f"/data/home/{USER}"
 PROBE_PORT = 18081
@@ -100,7 +101,7 @@ PY
 echo "=== models ==="
 ls -la "$HOME" 2>/dev/null | head -30
 find "$HOME" -maxdepth 4 -name config.json -path '*model*' 2>/dev/null | head -20
-find "$HOME" -maxdepth 3 \( -name '*.gguf' -o -name '*.safetensors' -o -name '*.bin' \) -size +100M 2>/dev/null | head -20
+find "$HOME" -maxdepth 3 \\( -name '*.gguf' -o -name '*.safetensors' -o -name '*.bin' \\) -size +100M 2>/dev/null | head -20
 echo "=== ports ==="
 (command -v ss >/dev/null && ss -ltn) || (netstat -ltn 2>/dev/null | head -20)
 echo "=== done ==="
@@ -188,12 +189,25 @@ def default_cookie_file() -> str:
     return str(pathlib.Path.home() / ".scow-cookies.json")
 
 
+def require_env() -> None:
+    # 集群地址/集群名/学号/账号不随仓库分发，必须由使用者通过环境变量提供
+    missing = [
+        name for name, value in (
+            ("SCOW_BASE", BASE), ("SCOW_CLUSTER", CLUSTER),
+            ("SCOW_USER_ID", USER), ("SCOW_ACCOUNT", ACCOUNT),
+        ) if not value
+    ]
+    if missing:
+        raise SystemExit("请先设置环境变量：" + "、".join(missing))
+
+
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--cookie-file", default=default_cookie_file())
     p.add_argument("--no-submit", action="store_true")
     p.add_argument("--timeout", type=int, default=600)
     args = p.parse_args()
+    require_env()
 
     try:
         cookie = cookie_header(args.cookie_file)
@@ -204,7 +218,7 @@ def main() -> int:
     try:
         jobs = running_jobs(s)
     except Exception as exc:
-        raise SystemExit(f"SCOW 不可达（scow.example.edu.cn 需要校内网络）：{exc}")
+        raise SystemExit(f"SCOW 不可达（{BASE} 通常需要校内网络）：{exc}")
 
     job = next((j for j in jobs if j.get("name") == JOB_NAME), None)
     job_id = None
