@@ -101,7 +101,9 @@ PY
 echo "=== models ==="
 ls -la "$HOME" 2>/dev/null | head -30
 find "$HOME" -maxdepth 4 -name config.json -path '*model*' 2>/dev/null | head -20
-find "$HOME" -maxdepth 3 \\( -name '*.gguf' -o -name '*.safetensors' -o -name '*.bin' \\) -size +100M 2>/dev/null | head -20
+find "$HOME" -maxdepth 3 -name '*.gguf' -size +100M 2>/dev/null | head -20
+find "$HOME" -maxdepth 3 -name '*.safetensors' -size +100M 2>/dev/null | head -20
+find "$HOME" -maxdepth 3 -name '*.bin' -size +100M 2>/dev/null | head -20
 echo "=== ports ==="
 (command -v ss >/dev/null && ss -ltn) || (netstat -ltn 2>/dev/null | head -20)
 echo "=== done ==="
