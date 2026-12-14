@@ -71,6 +71,9 @@ artifacts/
 server/data/
 server/.env
 
+# 编辑器工作区（含本机 workspaceId 与同级目录布局）
+*.code-workspace
+
 # 系统
 .DS_Store
 Thumbs.db
