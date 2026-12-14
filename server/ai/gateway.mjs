@@ -4,7 +4,7 @@
 //   - 每次扫码都会触发全班代签，因此每个成功扫码入课的同学都可获得 grant；
 //     grant 与 lessonId 绑定，有效期内可反复使用。
 //   - 没有 grant 的用户走本地自配 API Key（客户端直连），不经过本服务。
-//   - 单卡天垓100（32 GiB）默认只放 2 路并发，其余排队；每用户最小调用间隔防刷。
+//   - 单卡天培100（32 GiB）默认只放 2 路并发，其余排队；每用户最小调用间隔防刷。
 //   - answer 模式返回严格 JSON（推荐选项 + 理由 + 讲解），chat 模式流式输出。
 //   - 检索由网关自己做（SearXNG JSON API），结果作为参考资料注入 prompt，
 //     不依赖模型的 tool calling（CoreX 上的老 vLLM 不可靠）。
@@ -96,9 +96,10 @@ export function createGateway({dataDir, store, saveStore, log = console.log}) {
   const queueMax = Math.max(1, Number(process.env.AI_QUEUE_MAX || 24));
   const minInterval = Math.max(0, Number(process.env.AI_MIN_INTERVAL_MS || 1500));
   const open = process.env.AI_OPEN === '1';
-  // 常驻 AI 权限白名单：默认只有某某；其他人需扫码入课获得本节课权限
+  // 常驻 AI 权限白名单：默认留空，所有人需扫码入课获得本节课权限；
+  // 需要常驻权限就把 userId 写进环境变量 AI_PERSISTENT_USERS，逗号分隔
   const persistentUsers = new Set(
-    String(process.env.AI_PERSISTENT_USERS || '00000000')
+    String(process.env.AI_PERSISTENT_USERS || '')
       .split(',').map((id) => id.trim()).filter(Boolean));
 
   store.grants = store.grants || {};
