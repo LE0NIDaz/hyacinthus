@@ -3,10 +3,10 @@
 
 用法：
   python server/register_user.py --server http://127.0.0.1:8788 \
-      --admin-token <token> --classroom-id 12345678
+      --admin-token <token> --classroom-id <课堂ID>
 
   # 也可以从 JSON 文件读取：{"cookie": "...", "user_id": "...", "name": "..."}
-  python server/register_user.py --cookie-file me.json --classroom-id 12345678
+  python server/register_user.py --cookie-file me.json --classroom-id <课堂ID>
 
 Cookie 只发送给本地/自建服务，不会打印。
 """
@@ -55,7 +55,7 @@ def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--server", default="http://127.0.0.1:8788")
     p.add_argument("--admin-token", default="")
-    p.add_argument("--device", default="192.0.2.20:43779")
+    p.add_argument("--device", default="", help="手机 adb 地址，形如 <手机IP>:<端口>")
     p.add_argument("--package", default="com.hyacinthus.rainclassroom")
     p.add_argument("--prefs", default="session.xml")
     p.add_argument("--cookie-file")
@@ -71,6 +71,8 @@ def main() -> int:
             "name": data.get("name", ""),
         }
     else:
+        if not args.device:
+            raise SystemExit("未指定 --device，或改用 --cookie-file 直接读取 JSON")
         session = read_phone_session(args.device, args.package, args.prefs)
 
     payload = {
